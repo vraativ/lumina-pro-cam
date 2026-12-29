@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no" />
   <meta name="theme-color" content="#000000" />
-  <meta name="description" content="Lumina Pro Cam — Lightweight online camera with iPhone-style Photographic Styles, DSLR Portrait bokeh, smooth video recording, and 4K enhanced photo export." />
+  <meta name="description" content="Lumina Pro Cam — Ultra-smooth online iPhone-style camera with hardware ISP 4K photos, noise reduction, Portrait bokeh, and smooth direct video recording." />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -12,7 +12,7 @@
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
   <link rel="apple-touch-icon" href="./icons/icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=4" />
+  <link rel="stylesheet" href="./styles.css?v=5" />
 </head>
 <body>
   <h1 class="visually-hidden">Lumina Pro Cam</h1>
@@ -27,8 +27,8 @@
           </svg>
         </button>
 
-        <button type="button" class="pill-text-btn" id="btnQuality" aria-label="Video and photo quality settings">
-          <span class="quality-main" id="qualityLabel">4K</span>
+        <button type="button" class="pill-text-btn" id="btnQuality" aria-label="Resolution and FPS settings">
+          <span class="quality-main" id="qualityLabel">1080p</span>
           <span class="quality-sub" id="fpsLabel">60</span>
         </button>
       </div>
@@ -54,7 +54,7 @@
           </svg>
         </button>
 
-        <button type="button" class="pill-icon-btn" id="btnInfo" aria-label="Device camera info and tips" title="Phone Info">
+        <button type="button" class="pill-icon-btn" id="btnInfo" aria-label="Camera guide and sensor report" title="Phone Guide">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <circle cx="12" cy="12" r="9" />
             <path d="M12 11v5M12 8h.01" />
@@ -63,28 +63,34 @@
       </div>
     </header>
 
-    <!-- Recording Bar (shown when recording video) -->
+    <!-- Recording Bar (shown while recording) -->
     <div class="rec-indicator" id="recIndicator" hidden>
       <span class="rec-dot"></span>
       <span class="rec-time" id="recTime">00:00</span>
+      <span class="rec-res" id="recResTag">1080p</span>
       <div class="audio-meter" aria-hidden="true">
         <div class="audio-meter-fill" id="audioMeterFill"></div>
       </div>
     </div>
 
-    <!-- Main Viewfinder Stage -->
+    <!-- Main Viewfinder Stage (GPU-direct <video> for zero-lag 60fps!) -->
     <main class="viewfinder-stage" id="viewfinderStage">
       <div class="viewfinder-frame" id="viewfinderFrame">
-        <!-- Real-time camera stream (hidden backing source) -->
-        <video id="cameraVideo" playsinline autoplay muted></video>
-        <!-- GPU-processed live preview canvas -->
-        <canvas id="previewCanvas" aria-label="Live camera viewfinder"></canvas>
+        <div class="video-viewport" id="videoViewport">
+          <video id="cameraVideo" playsinline autoplay muted></video>
+          <!-- Pure CSS GPU-accelerated Portrait bokeh mask (no Canvas2D lag!) -->
+          <div class="bokeh-overlay" id="bokehOverlay" aria-hidden="true"></div>
+          <!-- Pure CSS optical vignette -->
+          <div class="vignette-overlay" id="vignetteOverlay" aria-hidden="true"></div>
+          <!-- Cinematic widescreen bars -->
+          <div class="letterbox letterbox-top" aria-hidden="true"></div>
+          <div class="letterbox letterbox-bottom" aria-hidden="true"></div>
+        </div>
 
-        <!-- Cinematic letterbox bars -->
-        <div class="letterbox letterbox-top" aria-hidden="true"></div>
-        <div class="letterbox letterbox-bottom" aria-hidden="true"></div>
+        <!-- Mode Switch Morph Indicator -->
+        <div class="mode-splash" id="modeSplash" aria-hidden="true" hidden>PHOTO</div>
 
-        <!-- 3x3 Rule of Thirds Grid -->
+        <!-- 3x3 Composition Grid -->
         <div class="grid-overlay" id="gridOverlay" aria-hidden="true">
           <span></span><span></span><span></span>
           <span></span><span></span><span></span>
@@ -123,7 +129,12 @@
         <!-- Countdown overlay -->
         <div class="countdown-overlay" id="countdownOverlay" hidden aria-live="assertive"></div>
 
-        <!-- First-time Permission / Launch Overlay -->
+        <!-- Active Sensor Pill -->
+        <div class="sensor-readout" id="sensorReadout" hidden>
+          <span id="sensorReadoutText"></span>
+        </div>
+
+        <!-- Camera Launch / Permission Overlay -->
         <section class="permission-overlay" id="permissionOverlay" aria-label="Start camera">
           <div class="permission-card">
             <div class="permission-icon" aria-hidden="true">
@@ -135,7 +146,7 @@
             </div>
             <h2>Lumina Pro Cam</h2>
             <p class="permission-desc">
-              Apne phone ke camera se DSLR-clarity photo aur smooth high-bitrate video banaiye — bina phone storage bhare.
+              Zero-lag 60fps preview, crisp 4K photo capture (noise reduction ke saath), aur smooth real video recording.
             </p>
             <div class="permission-actions">
               <button type="button" class="btn-primary" id="btnStartCamera">
@@ -143,12 +154,12 @@
               </button>
             </div>
             <p class="permission-note" id="permissionNote">
-              Photo click aur smooth video recording ke liye Chrome me Camera &amp; Mic permission Allow karein.
+              Chrome me Camera &amp; Mic permission Allow karein.
             </p>
           </div>
         </section>
 
-        <!-- Portrait Bokeh Pill (visible in Portrait mode) -->
+        <!-- Portrait Aperture Pill -->
         <div class="floating-chip aperture-chip" id="apertureChip" hidden>
           <span class="chip-label">f/<strong id="apertureVal">1.8</strong></span>
           <input
@@ -163,14 +174,8 @@
           />
         </div>
 
-        <!-- Active Resolution / Upscale Notice Pill -->
-        <div class="sensor-readout" id="sensorReadout" hidden>
-          <span id="sensorReadoutText"></span>
-        </div>
-
         <!-- Zoom Lens Pills -->
         <div class="zoom-bar" role="group" aria-label="Zoom levels">
-          <button type="button" class="zoom-btn" data-zoom="0.8">0.8</button>
           <button type="button" class="zoom-btn active" data-zoom="1" aria-pressed="true">1×</button>
           <button type="button" class="zoom-btn" data-zoom="2">2</button>
           <button type="button" class="zoom-btn" data-zoom="3">3</button>
@@ -184,8 +189,8 @@
 
     <!-- Bottom Controls Dock -->
     <footer class="bottom-dock">
-      <!-- Photographic Styles / Pro Drawer (expandable) -->
-      <section class="styles-drawer" id="stylesDrawer" aria-label="Photographic styles and clarity" hidden>
+      <!-- Photographic Styles / Pro Drawer -->
+      <section class="styles-drawer" id="stylesDrawer" aria-label="Photographic styles and sharpness" hidden>
         <div class="styles-track" id="stylesTrack" focusgroup="toolbar wrap">
           <button type="button" class="style-chip" data-style="natural" aria-pressed="false">
             <span class="style-swatch swatch-natural"></span>
@@ -217,36 +222,36 @@
           </button>
         </div>
 
-        <div class="pro-sliders-row" id="proSlidersRow">
+        <div class="pro-sliders-row">
           <label class="slider-control">
-            <span>Clarity <strong id="clarityVal">45</strong></span>
-            <input type="range" id="claritySlider" min="0" max="100" step="5" value="45" />
+            <span>Sharp <strong id="sharpVal">40</strong></span>
+            <input type="range" id="sharpSlider" min="0" max="100" step="5" value="40" />
           </label>
           <label class="slider-control">
-            <span>Exposure <strong id="evVal">0.0</strong></span>
+            <span>Clean <strong id="denoiseVal">65</strong></span>
+            <input type="range" id="denoiseSlider" min="0" max="100" step="5" value="65" />
+          </label>
+          <label class="slider-control">
+            <span>EV <strong id="evVal">0.0</strong></span>
             <input type="range" id="evSlider" min="-2" max="2" step="0.1" value="0" />
-          </label>
-          <label class="slider-control">
-            <span>Warmth <strong id="warmthVal">+8</strong></span>
-            <input type="range" id="warmthSlider" min="-30" max="30" step="2" value="8" />
           </label>
         </div>
       </section>
 
-      <!-- Utility Quick Strip -->
-      <div class="utility-strip">
-        <button type="button" class="util-btn" id="btnAspect" aria-label="Aspect ratio: 4 by 3">4:3</button>
+      <!-- Context-Aware Quick Strip (Photo vs Video options) -->
+      <div class="utility-strip" id="photoQuickStrip">
+        <button type="button" class="util-btn" id="btnHdr" aria-pressed="true" title="Smart HDR shadow and highlight balance">HDR</button>
+        <button type="button" class="util-btn" id="btnDenoise" aria-pressed="true" title="Noise Reduction for clean, blur-free photos">NR Clean</button>
         <button type="button" class="util-btn" id="btnStylesToggle" aria-expanded="false" aria-controls="stylesDrawer">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="9" cy="10" r="5" />
-            <circle cx="15" cy="10" r="5" />
-            <circle cx="12" cy="15" r="5" />
-          </svg>
           <span id="activeStyleName">iPhone Vivid</span>
         </button>
-        <button type="button" class="util-btn util-upscale" id="btnUpscale4k" aria-pressed="true" title="4K enhanced photo export">
-          4K Export
-        </button>
+        <button type="button" class="util-btn" id="btnUpscale4k" aria-pressed="true" title="4K crisp photo export (3840px)">4K Photo</button>
+      </div>
+
+      <div class="utility-strip" id="videoQuickStrip" hidden>
+        <button type="button" class="util-btn" id="btnVidResQuick" title="Switch video quality">1080p • 60</button>
+        <button type="button" class="util-btn" id="btnVidStyles" aria-expanded="false" aria-controls="stylesDrawer">Color Look</button>
+        <button type="button" class="util-btn" id="btnMicToggle" aria-pressed="true" title="Microphone audio on/off">Mic ON</button>
       </div>
 
       <!-- Mode Carousel -->
@@ -300,42 +305,42 @@
     </footer>
   </div>
 
-  <!-- Quality & Sensor Settings Dialog -->
+  <!-- Quality & Video Settings Dialog -->
   <dialog id="qualityDialog" class="glass-dialog" closedby="any" aria-labelledby="qualityDialogTitle">
     <div class="dialog-header">
-      <h1 id="qualityDialogTitle">Resolution &amp; FPS</h1>
+      <h1 id="qualityDialogTitle">Video &amp; Photo Quality</h1>
       <button type="button" class="dialog-close" data-close-dialog="qualityDialog" aria-label="Close">×</button>
     </div>
     <p class="dialog-subtitle">
-      App pehle selected quality sensor se mangta hai. Agar phone support na kare, to smooth highest supported mode apne aap chunta hai.
+      Direct hardware stream recording — koi lag nahi, koi audio-only black video nahi! Phone jo highest smooth mode support karta hai wo turant chalta hai.
     </p>
 
     <div class="quality-list" role="radiogroup" aria-label="Capture quality">
-      <button type="button" class="quality-option active" data-quality="4k60">
+      <button type="button" class="quality-option active" data-quality="1080p60">
         <div>
-          <strong>4K • 60 fps (Online Master)</strong>
-          <span>Native 4K request + high-bitrate 4K upscaled video output</span>
+          <strong>1080p FHD • 60 fps</strong>
+          <span>Zero lag ultra-smooth video (Best for Infinix Hot 50 5G)</span>
         </div>
-        <span class="q-tag recommended">4K 60</span>
+        <span class="q-tag recommended">Smoothest</span>
       </button>
       <button type="button" class="quality-option" data-quality="2k30">
         <div>
           <strong>2K QHD • 30 fps</strong>
-          <span>2560×1440 — Infinix Hot 50 5G peak native</span>
+          <span>2560×1440 crisp detail — highest native sensor mode</span>
         </div>
-        <span class="q-tag recommended">Best Photo</span>
+        <span class="q-tag recommended">Sharpest</span>
       </button>
-      <button type="button" class="quality-option" data-quality="1080p60">
+      <button type="button" class="quality-option" data-quality="4k30">
         <div>
-          <strong>1080p FHD • 60 fps</strong>
-          <span>1920×1080 — ultra smooth iPhone-feel motion</span>
+          <strong>4K UHD • 30 fps</strong>
+          <span>Requests native 4K (auto-falls back to 2K/1080p if unsupported)</span>
         </div>
-        <span class="q-tag recommended">Smoothest</span>
+        <span class="q-tag">Max</span>
       </button>
       <button type="button" class="quality-option" data-quality="1080p30">
         <div>
           <strong>1080p FHD • 30 fps</strong>
-          <span>Best low-light brightness &amp; battery life</span>
+          <span>Cleanest low-light brightness &amp; lowest heat</span>
         </div>
         <span class="q-tag">Night</span>
       </button>
@@ -344,40 +349,40 @@
     <div class="dialog-section">
       <label class="toggle-row">
         <div>
-          <strong>4K Video Master (2160p @ 60fps)</strong>
-          <span>Low-load preview + crisp 4K high-bitrate video export (upscaled if phone caps at 1080p/2K)</span>
+          <strong>Hardware Full-Sensor Photo</strong>
+          <span>Camera ka asli ISP shutter (48MP pipeline) use karein — bahut kam noise!</span>
         </div>
-        <input type="checkbox" id="chkVideo4kMaster" checked />
+        <input type="checkbox" id="chkHwPhoto" checked />
       </label>
 
       <label class="toggle-row">
         <div>
-          <strong>4K Photo Upscale Export</strong>
-          <span>Enhanced JPEG ko crisp 3840px resolution me save karein</span>
+          <strong>4K Photo Export (3840px JPEG)</strong>
+          <span>Sharp, denoised photo ko crisp 4K resolution me save karein</span>
         </div>
         <input type="checkbox" id="chkUpscale4k" checked />
       </label>
 
       <label class="toggle-row">
         <div>
-          <strong>Smart HDR Clarity Engine</strong>
-          <span>Shadow lift + DSLR edge sharpening photo click par lagayein</span>
+          <strong>Noise Reduction (Clean)</strong>
+          <span>Dark grain hatata hai aur skin/sky ko smooth rakhta hai</span>
+        </div>
+        <input type="checkbox" id="chkDenoise" checked />
+      </label>
+
+      <label class="toggle-row">
+        <div>
+          <strong>Smart HDR Clarity</strong>
+          <span>Shadows lift karke edges ko crisp banata hai</span>
         </div>
         <input type="checkbox" id="chkSmartHdr" checked />
       </label>
 
       <label class="toggle-row">
         <div>
-          <strong>High-Bitrate Video (12 Mbps)</strong>
-          <span>Saaf details aur kam pixelation ke liye</span>
-        </div>
-        <input type="checkbox" id="chkHighBitrate" checked />
-      </label>
-
-      <label class="toggle-row">
-        <div>
           <strong>Horizon Level Guide</strong>
-          <span>Seedha frame rakhne ke liye subtle line</span>
+          <span>Seedha frame rakhne ke liye subtle balance line</span>
         </div>
         <input type="checkbox" id="chkLevel" checked />
       </label>
@@ -405,12 +410,11 @@
     </div>
 
     <div class="gallery-viewer" id="galleryViewer" hidden>
-      <div class="viewer-stage" id="viewerStage">
-        <!-- Before / After comparison for photos -->
+      <div class="viewer-stage">
         <div class="compare-wrap" id="compareWrap" hidden>
-          <img id="imgAfter" alt="Enhanced photo" />
+          <img id="imgAfter" alt="Enhanced sharp photo" />
           <div class="compare-before" id="compareBefore">
-            <img id="imgBefore" alt="Original unenhanced photo" />
+            <img id="imgBefore" alt="Original camera frame" />
           </div>
           <span class="compare-badge badge-left">Original</span>
           <span class="compare-badge badge-right">Lumina</span>
@@ -441,43 +445,35 @@
     </div>
   </dialog>
 
-  <!-- Infinix Hot 50 5G & Camera Truth Dialog -->
+  <!-- Infinix Hot 50 5G & Optimization Guide -->
   <dialog id="infoDialog" class="glass-dialog" closedby="any" aria-labelledby="infoDialogTitle">
     <div class="dialog-header">
-      <h1 id="infoDialogTitle">Infinix Hot 50 5G Guide</h1>
+      <h1 id="infoDialogTitle">Optimization Guide</h1>
       <button type="button" class="dialog-close" data-close-dialog="infoDialog" aria-label="Close">×</button>
     </div>
 
     <div class="info-content">
       <div class="info-card">
-        <strong>Seedhi Baat: 4K 60fps ka Sach</strong>
-        <p>
-          Infinix Hot 50 5G me <strong>48MP Sony IMX582 (f/1.79)</strong> sensor hai — jo kaafi achha hai! Lekin iske <strong>Dimensity 6300</strong> chip ka native video encoder <strong>2K@30fps</strong> aur <strong>1080p@60fps</strong> tak hi support karta hai.
-          Duniya ka koi bhi online web app hardware limit ko tod kar asli 4K@60fps record nahi kar sakta.
-        </p>
-      </div>
-
-      <div class="info-card">
-        <strong>Phir Yeh App iPhone Jaisa Look Kaise Deta Hai?</strong>
+        <strong>V5 Lag-Free Upgrade</strong>
         <ul>
-          <li><strong>Smart HDR Tone Lift:</strong> Dark shadows ko naturally uthata hai aur sky ko blow-out se bachata hai.</li>
-          <li><strong>DSLR Clarity Sharpening:</strong> Real edge sharpening bina over-processed halo ke.</li>
-          <li><strong>Portrait Bokeh (f/1.4–f/8.0):</strong> Focus point set karke natural soft background blur.</li>
-          <li><strong>4K Photo Export:</strong> Sharp 3840px upscaled JPEG save karne ka option.</li>
-          <li><strong>Smooth 1080p60 / 2K30 Video:</strong> High bitrate recording seedhe aapke browser se.</li>
+          <li><strong>Zero-Lag GPU Preview:</strong> Live camera ab heavy canvas copy ke bina seedhe phone GPU par 60fps smooth chalta hai.</li>
+          <li><strong>Fixed Real Video Recording:</strong> Ab video seedhe hardware camera encoder se record hoti hai — audio-only / black video bug poori tarah fix!</li>
+          <li><strong>Sharp, Noise-Free 4K Photos:</strong> Hardware ISP shutter + Noise Reduction (<code>NR Clean</code>) + edge-aware sharpening.</li>
         </ul>
       </div>
 
       <div class="info-card">
-        <strong>Zero Storage App Install Kaise Karein</strong>
-        <p>
-          Phone ke Chrome me 3-dot menu dabayein aur <strong>"Add to Home screen"</strong> select karein. Yeh bilkul lightweight app ki tarah khulega aur phone ki storage nahi bharega.
-        </p>
+        <strong>Best Settings (Infinix Hot 50 5G)</strong>
+        <ul>
+          <li><strong>Video:</strong> <code>1080p • 60</code> (sabse smooth) ya <code>2K • 30</code> (sabse sharp).</li>
+          <li><strong>Photo:</strong> <code>HDR</code> + <code>NR Clean</code> + <code>4K Photo</code> ON rakhein aur tap karke focus lock karein.</li>
+          <li><strong>Low Light:</strong> Haath thoda stable rakhein aur <code>1080p • 30</code> chunein.</li>
+        </ul>
       </div>
 
-      <div class="info-card info-hardware" id="hardwareStats">
+      <div class="info-card info-hardware">
         <strong>Live Sensor Report</strong>
-        <p id="hardwareStatsText">Camera start karein — real resolution aur supported modes yahan dikhenge.</p>
+        <p id="hardwareStatsText">Live sensor stats dekhne ke liye "Camera Chalu Karein" dabayein.</p>
       </div>
     </div>
 
@@ -486,6 +482,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="./app.js?v=4"></script>
+  <script type="module" src="./app.js?v=5"></script>
 </body>
 </html>

@@ -1,9 +1,9 @@
-const CACHE_NAME = 'lumina-pro-cam-v4';
+const CACHE_NAME = 'lumina-pro-cam-v5';
 const APP_SHELL = [
   './',
   './index.html',
-  './styles.css?v=4',
-  './app.js?v=4',
+  './styles.css?v=5',
+  './app.js?v=5',
   './manifest.webmanifest',
   './icons/icon.svg'
 ];
@@ -28,7 +28,6 @@ self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET' || !request.url.startsWith(self.location.origin)) return;
 
-  // Network-first so app updates apply immediately; offline cache is fallback only
   event.respondWith(
     fetch(request)
       .then((response) => {
