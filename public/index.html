@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no" />
   <meta name="theme-color" content="#000000" />
-  <meta name="description" content="Lumina Cam — Simple, fast online camera with only Photo and Video, automatic AI noise removal, and smooth H.264 recording." />
+  <meta name="description" content="Lumina Cam — Simple Photo & Video camera with AI auto-tuning, YCbCr noise removal, 4K 60fps request mode, and zero-lag native video capture." />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -12,13 +12,13 @@
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
   <link rel="apple-touch-icon" href="./icons/icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=7" />
+  <link rel="stylesheet" href="./styles.css?v=8" />
 </head>
 <body>
   <h1 class="visually-hidden">Lumina Cam</h1>
 
   <div class="camera-app" id="cameraApp" data-mode="photo">
-    <!-- Minimal Top Bar: Flash | Status | Quality -->
+    <!-- Minimal Top Bar: Flash | Real AI Status | Quality -->
     <header class="top-bar" aria-label="Camera controls">
       <button type="button" class="top-btn" id="btnFlash" aria-label="Toggle flash" aria-pressed="false">
         <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -31,41 +31,43 @@
         <span id="statusText">READY</span>
       </div>
 
-      <button type="button" class="quality-pill" id="btnQuality" aria-label="Select camera quality">
-        <span id="qualityLabel">1080p</span>
+      <button type="button" class="quality-pill" id="btnQuality" aria-label="Select quality">
+        <span id="qualityLabel">4K 60</span>
       </button>
     </header>
 
-    <!-- Recording Timer (only visible while recording) -->
+    <!-- Static low-overhead recording timer (NO blink animation over video overlay!) -->
     <div class="rec-pill" id="recIndicator" hidden>
       <span class="rec-dot"></span>
       <span id="recTime">00:00</span>
     </div>
 
-    <!-- Clean Full-Screen Viewfinder (NO blur, NO clutter, pure GPU video!) -->
+    <!-- Pure Hardware-Overlay Viewfinder (NO transform/filter when idle = native smoothness!) -->
     <main class="viewfinder" id="viewfinder">
       <video id="cameraVideo" playsinline autoplay muted></video>
 
-      <!-- Tap-to-Focus yellow square -->
       <div class="focus-box" id="focusBox" hidden aria-hidden="true"></div>
-
-      <!-- Subtle shutter flash -->
       <div class="capture-flash" id="captureFlash" aria-hidden="true"></div>
       <div class="screen-flash" id="screenFlash" aria-hidden="true"></div>
 
-      <!-- Brief AI cleaning indicator on photo click -->
       <div class="ai-pill" id="aiPill" hidden aria-live="polite">
         <span class="ai-spin" aria-hidden="true"></span>
         <span>AI Clean...</span>
       </div>
 
-      <!-- Toast -->
       <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-      <!-- Single clean zoom pill -->
+      <!-- Hidden native hardware video launcher (TRUE zero-lag Camera2 HAL recording!) -->
+      <input type="file" id="nativeVideoInput" accept="video/*" capture="camcorder" hidden />
+
+      <!-- Single clean zoom pill (auto-hides during recording to keep hardware overlay clean) -->
       <button type="button" class="zoom-pill" id="btnZoom" aria-label="Toggle 1x or 2x zoom">1×</button>
 
-      <!-- Permission screen -->
+      <!-- Zero-lag Native Video helper button (visible ONLY in VIDEO mode when not recording) -->
+      <button type="button" class="native-vid-pill" id="btnNativeVideo" hidden aria-label="Record zero-lag video with phone hardware camera">
+        HD Zero-Lag
+      </button>
+
       <section class="permission-overlay" id="permissionOverlay" aria-label="Start camera">
         <div class="permission-card">
           <h2>Lumina Cam</h2>
@@ -107,26 +109,36 @@
     </footer>
   </div>
 
-  <!-- Tiny 3-Option Quality Sheet -->
+  <!-- Quality Sheet -->
   <dialog id="qualityDialog" class="sheet-dialog" closedby="any" aria-labelledby="qualityTitle">
     <div class="dialog-head">
-      <h1 id="qualityTitle">Quality</h1>
+      <h1 id="qualityTitle">Quality (AI Auto)</h1>
       <button type="button" class="dialog-close" data-close="qualityDialog" aria-label="Close">×</button>
     </div>
+    <p class="dialog-note">
+      Web camera me phone ka sensor max jo support karta hai wahi record hota hai. Zero-lag smooth video ke liye <strong>HD Zero-Lag</strong> button se phone ka asli hardware recorder khul jaata hai.
+    </p>
     <div class="quality-list">
+      <button type="button" class="quality-opt active" data-quality="4k60">
+        <strong>4K • 60 fps (AI Auto)</strong>
+        <span>Native 4K60 request — auto smooth fallback if unsupported</span>
+      </button>
+      <button type="button" class="quality-opt" data-quality="1080p60">
+        <strong>1080p • 60 fps</strong>
+        <span>Smooth high-FPS motion</span>
+      </button>
+      <button type="button" class="quality-opt" data-quality="1080p30">
+        <strong>1080p • 30 fps</strong>
+        <span>Balanced sharpness &amp; low heat</span>
+      </button>
       <button type="button" class="quality-opt" data-quality="720p30">
         <strong>720p • Smooth</strong>
-        <span>Fastest, zero lag</span>
-      </button>
-      <button type="button" class="quality-opt active" data-quality="1080p30">
-        <strong>1080p • Best</strong>
-        <span>Clean &amp; reliable</span>
-      </button>
-      <button type="button" class="quality-opt" data-quality="2k30">
-        <strong>2K • Sharp</strong>
-        <span>Best in daylight</span>
+        <span>Lowest load in Chrome browser</span>
       </button>
     </div>
+    <button type="button" class="btn-native-full" id="btnNativeFromDialog">
+      Record with Phone Hardware Camera (0% Lag)
+    </button>
   </dialog>
 
   <!-- Simple Gallery with Before / After AI Compare -->
@@ -167,6 +179,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="./app.js?v=7"></script>
+  <script type="module" src="./app.js?v=8"></script>
 </body>
 </html>

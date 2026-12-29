@@ -1,17 +1,23 @@
-// Lumina Cam v7 — Ultra-Simple Photo & Video Camera
-// - Pure GPU <video> preview (zero lag, zero unwanted blur, zero extra clutter)
-// - Automatic YCbCr AI Photo Clean (kills blue/yellow/red dot noise + edge sharpening)
-// - Hardware H.264 smooth video recording (sane bitrate, 1s chunks, real audio)
+// Lumina Cam v8 — Simple Photo & Video + AI Auto-Tune + Zero-Lag Video Engine
+// Key fixes over v7:
+// 1. Hardware Overlay Friendly: NO CSS transform on rear 1x video, NO blinking animation over video.
+// 2. Clean 4K 60fps request preset + smart fallback (4K60 -> 2K30 -> 1080p60 -> 1080p30 -> 720p30).
+// 3. No forced MP4/muxer stalling & NO WebRTC software audio DSP during recording.
+//    No timeslice chunk-splitting mid-recording = smoother frame pacing on MediaTek Dimensity 6300!
+// 4. Added 1-tap "HD Zero-Lag" button in VIDEO mode that opens the phone's true Camera2 HAL recorder
+//    and imports the crisp video straight back into the gallery!
+// 5. Real-time AI FPS Monitor warns cleanly if live fps drops under load.
 
 const PRESETS = {
-  '720p30': { label: '720p', width: 1280, height: 720, fps: 30, bitrate: 3_000_000 },
-  '1080p30': { label: '1080p', width: 1920, height: 1080, fps: 30, bitrate: 4_500_000 },
-  '2k30': { label: '2K', width: 2560, height: 1440, fps: 30, bitrate: 7_000_000 }
+  '4k60': { label: '4K 60', width: 3840, height: 2160, fps: 60, bitrate: 14_000_000 },
+  '1080p60': { label: '1080p 60', width: 1920, height: 1080, fps: 60, bitrate: 7_500_000 },
+  '1080p30': { label: '1080p 30', width: 1920, height: 1080, fps: 30, bitrate: 5_000_000 },
+  '720p30': { label: '720p', width: 1280, height: 720, fps: 30, bitrate: 3_000_000 }
 };
 
 const state = {
-  mode: 'photo', // 'photo' | 'video'
-  qualityKey: '1080p30',
+  mode: 'photo',
+  qualityKey: '4k60',
   facingMode: 'environment',
   zoom: 1,
   usingHwZoom: false,
@@ -24,6 +30,9 @@ const state = {
   activeWidth: 0,
   activeHeight: 0,
   activeFps: 0,
+  measuredFps: 0,
+  fpsFrameCount: 0,
+  fpsLastTs: 0,
   isLive: false,
   isRecording: false,
   recorder: null,
@@ -35,7 +44,8 @@ const state = {
   toastTimer: null,
   focusTimer: null,
   pinchStartDist: null,
-  pinchStartZoom: 1
+  pinchStartZoom: 1,
+  lowFpsWarned: false
 };
 
 const $ = (id) => document.getElementById(id);
@@ -55,6 +65,8 @@ const qualityLabel = $('qualityLabel');
 const recIndicator = $('recIndicator');
 const recTime = $('recTime');
 const btnZoom = $('btnZoom');
+const btnNativeVideo = $('btnNativeVideo');
+const nativeVideoInput = $('nativeVideoInput');
 const btnFlash = $('btnFlash');
 const btnShutter = $('btnShutter');
 const btnFlipCamera = $('btnFlipCamera');
@@ -66,14 +78,13 @@ const galleryCount = $('galleryCount');
 const qualityDialog = $('qualityDialog');
 const galleryDialog = $('galleryDialog');
 
-function showToast(msg, ms = 2000) {
+function showToast(msg, ms = 2400) {
   toast.textContent = msg;
   toast.hidden = false;
   clearTimeout(state.toastTimer);
   state.toastTimer = setTimeout(() => { toast.hidden = true; }, ms);
 }
 
-// <dialog closedby="any"> fallback for older browsers
 if (!('closedBy' in HTMLDialogElement.prototype)) {
   const out = (e, d) => {
     const r = d.getBoundingClientRect();
@@ -87,13 +98,19 @@ if (!('closedBy' in HTMLDialogElement.prototype)) {
 }
 
 function syncZoomCss() {
-  video.style.setProperty('--video-mirror', state.facingMode === 'user' ? '-1' : '1');
-  video.style.setProperty('--video-zoom', (state.usingHwZoom ? 1 : state.zoom).toFixed(2));
+  const needsTransform = state.facingMode === 'user' || (!state.usingHwZoom && state.zoom > 1.01);
+  // Leaving transform completely unset on rear 1x lets Android Chrome use a zero-copy Hardware Overlay!
+  video.classList.toggle('is-transformed', needsTransform);
+  if (needsTransform) {
+    video.style.setProperty('--video-mirror', state.facingMode === 'user' ? '-1' : '1');
+    video.style.setProperty('--video-zoom', (state.usingHwZoom ? 1 : state.zoom).toFixed(2));
+  }
   btnZoom.textContent = `${state.zoom}×`;
 }
 
 function formatRes(w, h) {
   const m = Math.max(w, h);
+  if (m >= 3500) return '4K';
   if (m >= 2200) return '2K';
   if (m >= 1600) return '1080p';
   return '720p';
@@ -102,12 +119,43 @@ function formatRes(w, h) {
 function updateStatus() {
   qualityLabel.textContent = PRESETS[state.qualityKey].label;
   liveStatus.classList.toggle('is-live', state.isLive);
-  statusText.textContent = state.isLive ? `${formatRes(state.activeWidth, state.activeHeight)} • ${state.activeFps}` : 'READY';
+  if (!state.isLive) {
+    statusText.textContent = 'READY';
+    return;
+  }
+  const showFps = state.measuredFps > 0 ? state.measuredFps : state.activeFps;
+  statusText.textContent = `${formatRes(state.activeWidth, state.activeHeight)} • ${showFps}`;
+}
+
+// Real-time AI Frame-Rate Monitor using requestVideoFrameCallback
+function startFpsMonitor() {
+  if (typeof video.requestVideoFrameCallback !== 'function') return;
+  state.fpsFrameCount = 0;
+  state.fpsLastTs = performance.now();
+  const onFrame = (now) => {
+    if (!state.isLive) return;
+    state.fpsFrameCount++;
+    const elapsed = now - state.fpsLastTs;
+    if (elapsed >= 1500) {
+      state.measuredFps = Math.round((state.fpsFrameCount * 1000) / elapsed);
+      state.fpsFrameCount = 0;
+      state.fpsLastTs = now;
+      if (!state.isRecording) updateStatus();
+      // AI auto-hint if browser lags heavily under selected resolution
+      if (state.mode === 'video' && state.measuredFps < 18 && !state.lowFpsWarned) {
+        state.lowFpsWarned = true;
+        showToast('Low FPS detect hua — smooth video ke liye "HD Zero-Lag" dabayein!', 3800);
+      }
+    }
+    video.requestVideoFrameCallback(onFrame);
+  };
+  video.requestVideoFrameCallback(onFrame);
 }
 
 async function startCamera(key = state.qualityKey) {
   stopStreams();
-  const preset = PRESETS[key] || PRESETS['1080p30'];
+  const preset = PRESETS[key] || PRESETS['4k60'];
+  state.lowFpsWarned = false;
 
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     permissionNote.textContent = 'Camera sirf HTTPS link par chalta hai.';
@@ -116,6 +164,9 @@ async function startCamera(key = state.qualityKey) {
 
   const attempts = [
     { w: preset.width, h: preset.height, fps: preset.fps },
+    { w: 2560, h: 1440, fps: 30 },
+    { w: 1920, h: 1080, fps: 60 },
+    { w: 1920, h: 1080, fps: 30 },
     { w: 1280, h: 720, fps: 30 },
     { w: null, h: null, fps: null }
   ];
@@ -151,11 +202,17 @@ async function startCamera(key = state.qualityKey) {
   video.srcObject = stream;
   await video.play().catch(() => {});
 
-  state.imageCapture = typeof window.ImageCapture === 'function' ? new window.ImageCapture(state.videoTrack) : null;
+  // Only create ImageCapture in PHOTO mode so VIDEO encoder never contends for ISP buffer
+  state.imageCapture =
+    state.mode === 'photo' && typeof window.ImageCapture === 'function'
+      ? new window.ImageCapture(state.videoTrack)
+      : null;
+
   const s = state.videoTrack.getSettings ? state.videoTrack.getSettings() : {};
   state.activeWidth = s.width || video.videoWidth || 1280;
   state.activeHeight = s.height || video.videoHeight || 720;
   state.activeFps = Math.round(s.frameRate || preset.fps || 30);
+  state.measuredFps = 0;
   state.capabilities = state.videoTrack.getCapabilities ? state.videoTrack.getCapabilities() : {};
   state.usingHwZoom = Boolean(state.capabilities?.zoom);
   state.isLive = true;
@@ -169,6 +226,11 @@ async function startCamera(key = state.qualityKey) {
   permissionOverlay.hidden = true;
   syncZoomCss();
   updateStatus();
+  startFpsMonitor();
+
+  if (key === '4k60' && Math.max(state.activeWidth, state.activeHeight) < 3000) {
+    showToast(`Phone max: ${state.activeWidth}×${state.activeHeight}@${state.activeFps}fps`, 2800);
+  }
   return true;
 }
 
@@ -225,7 +287,6 @@ function cleanPhotoWithAI(canvas) {
   const avgY = sumY / Math.max(1, samples);
   const isLowLight = avgY < 96;
 
-  // Estimate noise level
   let nSum = 0, nCnt = 0;
   for (let y = 2; y < h - 2; y += 4) {
     for (let x = 2; x < w - 2; x += 4) {
@@ -236,7 +297,7 @@ function cleanPhotoWithAI(canvas) {
   }
   const estNoise = nCnt > 0 ? nSum / nCnt : 3;
 
-  // 1) YCbCr 3x3 Median on Cb/Cr ONLY — wipes out blue, yellow, red color dots!
+  // YCbCr 3x3 Median on Cb/Cr ONLY — wipes out blue, yellow, red dots!
   const passes = isLowLight || estNoise > 4 ? 2 : 1;
   const wCb = new Float32Array(9);
   const wCr = new Float32Array(9);
@@ -268,7 +329,7 @@ function cleanPhotoWithAI(canvas) {
     Cr = nCr;
   }
 
-  // 2) Adaptive shadow luminance denoise (keeps sharp edges crisp)
+  // Adaptive shadow luminance denoise
   const YClean = new Float32Array(Y);
   const sigma = (14 + Math.min(18, estNoise * 3.2)) * (isLowLight ? 1.25 : 0.9);
   const inv2s2 = 1 / (2 * sigma * sigma);
@@ -291,7 +352,7 @@ function cleanPhotoWithAI(canvas) {
     }
   }
 
-  // 3) Sobel edge-masked luminance-ONLY sharpening (never creates colored dots!)
+  // Sobel edge-masked luminance-ONLY sharpening
   const YFinal = new Float32Array(YClean);
   const edgeThr = isLowLight ? 16 : 10;
   const sharpGain = isLowLight ? 0.28 : 0.42;
@@ -311,7 +372,6 @@ function cleanPhotoWithAI(canvas) {
     }
   }
 
-  // 4) Auto HDR percentiles + gentle auto white balance + shadow desaturation
   let pLo = 0, pHi = 255, acc = 0;
   for (let i = 0; i < 256; i++) {
     acc += hist[i];
@@ -331,7 +391,6 @@ function cleanPhotoWithAI(canvas) {
   for (let i = 0, p = 0; i < n; i++, p += 4) {
     let yv = Math.max(0, Math.min(1, (YFinal[i] - lo) / span));
     yv = Math.pow(yv, gamma) * 255;
-    // Lower color saturation in deep shadows so dark noise stays neutral black
     const sat = yv < 26 ? 0.42 : yv < 64 ? 0.42 + ((yv - 26) / 38) * 0.62 : 1.05;
     const cb = 128 + (Cb[i] - 128 + wbCb) * sat;
     const cr = 128 + (Cr[i] - 128 + wbCr) * sat;
@@ -379,15 +438,16 @@ async function captureStackedFrames(w, h) {
 }
 
 async function tryIspPhoto() {
-  if (!state.imageCapture) return null;
+  if (!state.videoTrack || typeof window.ImageCapture !== 'function') return null;
   try {
+    const ic = state.imageCapture || new window.ImageCapture(state.videoTrack);
     const opts = {};
-    if (state.imageCapture.getPhotoCapabilities) {
-      const caps = await state.imageCapture.getPhotoCapabilities();
+    if (ic.getPhotoCapabilities) {
+      const caps = await ic.getPhotoCapabilities();
       if (caps.imageWidth?.max) opts.imageWidth = Math.min(caps.imageWidth.max, 4096);
       if (caps.imageHeight?.max) opts.imageHeight = Math.min(caps.imageHeight.max, 3072);
     }
-    const blob = await state.imageCapture.takePhoto(opts);
+    const blob = await ic.takePhoto(opts);
     const bmp = await createImageBitmap(blob);
     const maxEdge = Math.max(bmp.width, bmp.height);
     const scale = maxEdge > 1920 ? 1920 / maxEdge : 1;
@@ -460,22 +520,9 @@ async function takePhoto() {
 }
 
 // ================================================================
-//  SMOOTH DIRECT HARDWARE VIDEO RECORDING (H.264 priority)
+//  ZERO-LAG IN-BROWSER VIDEO RECORDING
+//  (Raw hardware audio, no ImageCapture contention, no timeslice stalls!)
 // ================================================================
-function pickMime() {
-  const list = [
-    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-    'video/webm;codecs=h264,opus',
-    'video/mp4',
-    'video/webm;codecs=vp8,opus',
-    'video/webm'
-  ];
-  for (const m of list) {
-    if (window.MediaRecorder && MediaRecorder.isTypeSupported(m)) return m;
-  }
-  return '';
-}
-
 async function toggleRecording() {
   if (state.isRecording) {
     stopRecording();
@@ -486,25 +533,29 @@ async function toggleRecording() {
     return;
   }
 
+  // Drop ImageCapture reference so ISP serves 100% of frames to video encoder
+  state.imageCapture = null;
+
   const tracks = [state.videoTrack];
   try {
+    // Disable software WebRTC DSP so audio processing doesn't steal CPU from video encoding
     const aStream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
     });
     state.audioStream = aStream;
     aStream.getAudioTracks().forEach((t) => tracks.push(t));
-  } catch { /* silent video ok */ }
+  } catch { /* video-only ok */ }
 
   const stream = new MediaStream(tracks);
   const preset = PRESETS[state.qualityKey] || PRESETS['1080p30'];
-  const mime = pickMime();
 
+  // Let Android Chrome pick its own fastest native hardware encoder with sensible bitrate!
   let rec;
   try {
-    rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: preset.bitrate } : { videoBitsPerSecond: preset.bitrate });
+    rec = new MediaRecorder(stream, { videoBitsPerSecond: preset.bitrate });
   } catch {
     try { rec = new MediaRecorder(stream); } catch {
-      showToast('720p mode try karein');
+      showToast('HD Zero-Lag button use karein');
       return;
     }
   }
@@ -515,14 +566,23 @@ async function toggleRecording() {
   state.recStartMs = Date.now();
 
   rec.ondataavailable = (e) => { if (e.data && e.data.size > 0) state.recChunks.push(e.data); };
-  rec.onerror = () => { showToast('Video error — 720p try karein'); stopRecording(); };
+  rec.onerror = () => {
+    showToast('Lag detect — "HD Zero-Lag" button try karein', 3200);
+    stopRecording();
+  };
   rec.onstop = () => {
-    const type = rec.mimeType || mime || 'video/webm';
+    const type = rec.mimeType || 'video/webm';
     const ext = type.includes('mp4') ? 'mp4' : 'webm';
     const blob = new Blob(state.recChunks, { type });
     const sec = Math.max(1, Math.round((Date.now() - state.recStartMs) / 1000));
-    if (state.audioStream) { state.audioStream.getTracks().forEach((t) => t.stop()); state.audioStream = null; }
-    if (blob.size < 1024) { showToast('Video save nahi hua — 720p try karein'); return; }
+    if (state.audioStream) {
+      state.audioStream.getTracks().forEach((t) => t.stop());
+      state.audioStream = null;
+    }
+    if (blob.size < 1024) {
+      showToast('Browser ne video drop kiya — "HD Zero-Lag" button use karein', 3500);
+      return;
+    }
     addCapture({
       id: `${Date.now()}`,
       type: 'video',
@@ -537,14 +597,15 @@ async function toggleRecording() {
     showToast(`Video saved • ${sec}s • ${fmtSize(blob.size)}`);
   };
 
-  rec.start(1000);
+  // Start WITHOUT forced 1s timeslice to eliminate mid-frame muxer stalls!
+  rec.start();
   app.classList.add('is-recording');
   recIndicator.hidden = false;
   btnShutter.setAttribute('aria-label', 'Stop video');
   state.recTimerId = setInterval(() => {
     const s = Math.floor((Date.now() - state.recStartMs) / 1000);
     recTime.textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
-  }, 500);
+  }, 1000);
 }
 
 function stopRecording() {
@@ -557,6 +618,36 @@ function stopRecording() {
   btnShutter.setAttribute('aria-label', state.mode === 'video' ? 'Start video' : 'Take photo');
   try { state.recorder.stop(); } catch { /* ignore */ }
 }
+
+// Handle TRUE zero-lag native phone hardware camera video import!
+function openNativeVideoRecorder() {
+  if (state.isRecording) stopRecording();
+  qualityDialog.close();
+  nativeVideoInput.value = '';
+  nativeVideoInput.click();
+}
+
+nativeVideoInput.addEventListener('change', (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const ext = (file.name.split('.').pop() || 'mp4').toLowerCase();
+  const url = URL.createObjectURL(file);
+  addCapture({
+    id: `${Date.now()}`,
+    type: 'video',
+    blob: file,
+    url,
+    width: 0,
+    height: 0,
+    durationSec: 0,
+    size: file.size,
+    ext,
+    nativeHw: true
+  });
+  showToast(`HD Hardware Video ready • ${fmtSize(file.size)}`);
+  renderGallery();
+  galleryDialog.showModal();
+});
 
 // ================================================================
 //  GALLERY
@@ -609,13 +700,15 @@ function renderGallery() {
     $('compareBefore').style.clipPath = 'inset(0 100% 0 0)';
     $('compareDivider').style.left = '0%';
     cmp.classList.remove('is-comparing');
-    $('viewerMeta').textContent = `Photo • ${active.width}×${active.height} • ${fmtSize(active.size)} • AI Color-Grain Clean`;
+    $('viewerMeta').textContent = `Photo • ${active.width}×${active.height} • ${fmtSize(active.size)} • AI Clean`;
   } else {
     cmp.hidden = true;
     vid.hidden = false;
     vid.src = active.url;
     vid.load();
-    $('viewerMeta').textContent = `Video • ${active.width}×${active.height} • ${active.durationSec}s • ${fmtSize(active.size)}`;
+    $('viewerMeta').textContent = active.nativeHw
+      ? `HD Hardware Video • ${fmtSize(active.size)} • Zero-Lag`
+      : `Video • ${active.width}×${active.height} • ${active.durationSec}s • ${fmtSize(active.size)}`;
   }
 
   const strip = $('viewerStrip');
@@ -636,7 +729,7 @@ function renderGallery() {
       b.appendChild(v);
       const t = document.createElement('span');
       t.className = 'strip-tag';
-      t.textContent = 'VID';
+      t.textContent = c.nativeHw ? 'HD' : 'VID';
       b.appendChild(t);
     }
     b.addEventListener('click', () => { state.activeCaptureId = c.id; renderGallery(); });
@@ -644,11 +737,11 @@ function renderGallery() {
   });
 }
 
-// Mode Switch (ONLY Photo & Video)
 function setMode(m) {
   if (state.isRecording) stopRecording();
   state.mode = m;
   app.dataset.mode = m;
+  btnNativeVideo.hidden = m !== 'video';
   viewfinder.classList.add('switching');
   setTimeout(() => viewfinder.classList.remove('switching'), 160);
   document.querySelectorAll('.mode-btn').forEach((b) => {
@@ -663,6 +756,8 @@ function setMode(m) {
 $('btnStartCamera').addEventListener('click', () => startCamera());
 document.querySelectorAll('.mode-btn').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
 btnShutter.addEventListener('click', () => (state.mode === 'video' ? toggleRecording() : takePhoto()));
+btnNativeVideo.addEventListener('click', openNativeVideoRecorder);
+$('btnNativeFromDialog').addEventListener('click', openNativeVideoRecorder);
 
 btnFlipCamera.addEventListener('click', async () => {
   viewfinder.classList.add('switching');
@@ -699,7 +794,7 @@ viewfinder.addEventListener('pointerdown', (e) => {
   focusBox.style.top = `${e.clientY - r.top}px`;
   focusBox.hidden = false;
   clearTimeout(state.focusTimer);
-  state.focusTimer = setTimeout(() => { focusBox.hidden = true; }, 1600);
+  state.focusTimer = setTimeout(() => { focusBox.hidden = true; }, 1400);
 });
 
 viewfinder.addEventListener('touchstart', (e) => {
