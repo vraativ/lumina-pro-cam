@@ -1,0 +1,19 @@
+{
+  "name": "Lumina Pro Cam",
+  "short_name": "Lumina Cam",
+  "description": "Lightweight online iPhone-style Pro camera with 4K 60fps export mode, Photographic Styles, DSLR portrait bokeh, and Smart HDR clarity.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

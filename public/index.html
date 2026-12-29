@@ -1,0 +1,491 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no" />
+  <meta name="theme-color" content="#000000" />
+  <meta name="description" content="Lumina Pro Cam — Lightweight online camera with iPhone-style Photographic Styles, DSLR Portrait bokeh, smooth video recording, and 4K enhanced photo export." />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Lumina Pro Cam</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link rel="apple-touch-icon" href="./icons/icon.svg" />
+  <link rel="stylesheet" href="./styles.css?v=4" />
+</head>
+<body>
+  <h1 class="visually-hidden">Lumina Pro Cam</h1>
+
+  <div class="camera-app" id="cameraApp" data-mode="photo" data-aspect="4:3">
+    <!-- Top Chrome -->
+    <header class="top-bar" aria-label="Camera controls">
+      <div class="top-bar-group">
+        <button type="button" class="pill-icon-btn" id="btnFlash" aria-label="Toggle flash" aria-pressed="false" title="Flash / Screen Flash">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M13 2L4 14h6l-1 8 9-12h-6l1-8z" />
+          </svg>
+        </button>
+
+        <button type="button" class="pill-text-btn" id="btnQuality" aria-label="Video and photo quality settings">
+          <span class="quality-main" id="qualityLabel">4K</span>
+          <span class="quality-sub" id="fpsLabel">60</span>
+        </button>
+      </div>
+
+      <div class="live-status" id="liveStatus" aria-live="polite">
+        <span class="status-dot" id="statusDot"></span>
+        <span class="status-text" id="statusText">READY</span>
+      </div>
+
+      <div class="top-bar-group">
+        <button type="button" class="pill-icon-btn" id="btnTimer" aria-label="Shutter timer: Off" title="Timer">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="13" r="8" />
+            <path d="M12 9v4l2.5 2" />
+            <path d="M9 2h6" />
+          </svg>
+          <span class="badge-mini" id="timerBadge" hidden>3s</span>
+        </button>
+
+        <button type="button" class="pill-icon-btn" id="btnGrid" aria-label="Toggle composition grid" aria-pressed="true" title="3×3 Grid">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 9h18M3 15h18M9 3v18M15 3v18" />
+          </svg>
+        </button>
+
+        <button type="button" class="pill-icon-btn" id="btnInfo" aria-label="Device camera info and tips" title="Phone Info">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 11v5M12 8h.01" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Recording Bar (shown when recording video) -->
+    <div class="rec-indicator" id="recIndicator" hidden>
+      <span class="rec-dot"></span>
+      <span class="rec-time" id="recTime">00:00</span>
+      <div class="audio-meter" aria-hidden="true">
+        <div class="audio-meter-fill" id="audioMeterFill"></div>
+      </div>
+    </div>
+
+    <!-- Main Viewfinder Stage -->
+    <main class="viewfinder-stage" id="viewfinderStage">
+      <div class="viewfinder-frame" id="viewfinderFrame">
+        <!-- Real-time camera stream (hidden backing source) -->
+        <video id="cameraVideo" playsinline autoplay muted></video>
+        <!-- GPU-processed live preview canvas -->
+        <canvas id="previewCanvas" aria-label="Live camera viewfinder"></canvas>
+
+        <!-- Cinematic letterbox bars -->
+        <div class="letterbox letterbox-top" aria-hidden="true"></div>
+        <div class="letterbox letterbox-bottom" aria-hidden="true"></div>
+
+        <!-- 3x3 Rule of Thirds Grid -->
+        <div class="grid-overlay" id="gridOverlay" aria-hidden="true">
+          <span></span><span></span><span></span>
+          <span></span><span></span><span></span>
+          <span></span><span></span><span></span>
+        </div>
+
+        <!-- Horizon Level Indicator -->
+        <div class="horizon-level" id="horizonLevel" aria-hidden="true" hidden>
+          <span class="level-tick left"></span>
+          <span class="level-bar" id="levelBar"></span>
+          <span class="level-tick right"></span>
+        </div>
+
+        <!-- Tap-to-Focus & EV Reticle -->
+        <div class="focus-reticle" id="focusReticle" hidden>
+          <div class="focus-box"></div>
+          <div class="focus-ev-wrap">
+            <span class="ev-sun" aria-hidden="true">☀</span>
+            <input
+              type="range"
+              id="quickEvSlider"
+              class="ev-vertical-slider"
+              min="-2"
+              max="2"
+              step="0.1"
+              value="0"
+              aria-label="Exposure compensation"
+            />
+          </div>
+        </div>
+
+        <!-- Shutter flash & screen selfie flash -->
+        <div class="capture-flash" id="captureFlash" aria-hidden="true"></div>
+        <div class="screen-flash" id="screenFlash" aria-hidden="true"></div>
+
+        <!-- Countdown overlay -->
+        <div class="countdown-overlay" id="countdownOverlay" hidden aria-live="assertive"></div>
+
+        <!-- First-time Permission / Launch Overlay -->
+        <section class="permission-overlay" id="permissionOverlay" aria-label="Start camera">
+          <div class="permission-card">
+            <div class="permission-icon" aria-hidden="true">
+              <svg viewBox="0 0 48 48">
+                <circle cx="24" cy="24" r="18" />
+                <circle cx="24" cy="24" r="10" />
+                <circle cx="33" cy="14" r="2.2" fill="currentColor" stroke="none" />
+              </svg>
+            </div>
+            <h2>Lumina Pro Cam</h2>
+            <p class="permission-desc">
+              Apne phone ke camera se DSLR-clarity photo aur smooth high-bitrate video banaiye — bina phone storage bhare.
+            </p>
+            <div class="permission-actions">
+              <button type="button" class="btn-primary" id="btnStartCamera">
+                Camera Chalu Karein
+              </button>
+            </div>
+            <p class="permission-note" id="permissionNote">
+              Photo click aur smooth video recording ke liye Chrome me Camera &amp; Mic permission Allow karein.
+            </p>
+          </div>
+        </section>
+
+        <!-- Portrait Bokeh Pill (visible in Portrait mode) -->
+        <div class="floating-chip aperture-chip" id="apertureChip" hidden>
+          <span class="chip-label">f/<strong id="apertureVal">1.8</strong></span>
+          <input
+            type="range"
+            id="apertureSlider"
+            class="mini-slider"
+            min="1.4"
+            max="8.0"
+            step="0.2"
+            value="1.8"
+            aria-label="Portrait background blur aperture"
+          />
+        </div>
+
+        <!-- Active Resolution / Upscale Notice Pill -->
+        <div class="sensor-readout" id="sensorReadout" hidden>
+          <span id="sensorReadoutText"></span>
+        </div>
+
+        <!-- Zoom Lens Pills -->
+        <div class="zoom-bar" role="group" aria-label="Zoom levels">
+          <button type="button" class="zoom-btn" data-zoom="0.8">0.8</button>
+          <button type="button" class="zoom-btn active" data-zoom="1" aria-pressed="true">1×</button>
+          <button type="button" class="zoom-btn" data-zoom="2">2</button>
+          <button type="button" class="zoom-btn" data-zoom="3">3</button>
+          <button type="button" class="zoom-btn" data-zoom="5">5</button>
+        </div>
+
+        <!-- Toast feedback -->
+        <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+      </div>
+    </main>
+
+    <!-- Bottom Controls Dock -->
+    <footer class="bottom-dock">
+      <!-- Photographic Styles / Pro Drawer (expandable) -->
+      <section class="styles-drawer" id="stylesDrawer" aria-label="Photographic styles and clarity" hidden>
+        <div class="styles-track" id="stylesTrack" focusgroup="toolbar wrap">
+          <button type="button" class="style-chip" data-style="natural" aria-pressed="false">
+            <span class="style-swatch swatch-natural"></span>
+            <span>Natural</span>
+          </button>
+          <button type="button" class="style-chip active" data-style="vivid" aria-pressed="true">
+            <span class="style-swatch swatch-vivid"></span>
+            <span>iPhone Vivid</span>
+          </button>
+          <button type="button" class="style-chip" data-style="warm" aria-pressed="false">
+            <span class="style-swatch swatch-warm"></span>
+            <span>Warm Gold</span>
+          </button>
+          <button type="button" class="style-chip" data-style="rich" aria-pressed="false">
+            <span class="style-swatch swatch-rich"></span>
+            <span>Rich HDR</span>
+          </button>
+          <button type="button" class="style-chip" data-style="dslr" aria-pressed="false">
+            <span class="style-swatch swatch-dslr"></span>
+            <span>DSLR Crisp</span>
+          </button>
+          <button type="button" class="style-chip" data-style="cine" aria-pressed="false">
+            <span class="style-swatch swatch-cine"></span>
+            <span>Cool Cine</span>
+          </button>
+          <button type="button" class="style-chip" data-style="noir" aria-pressed="false">
+            <span class="style-swatch swatch-noir"></span>
+            <span>Noir B&amp;W</span>
+          </button>
+        </div>
+
+        <div class="pro-sliders-row" id="proSlidersRow">
+          <label class="slider-control">
+            <span>Clarity <strong id="clarityVal">45</strong></span>
+            <input type="range" id="claritySlider" min="0" max="100" step="5" value="45" />
+          </label>
+          <label class="slider-control">
+            <span>Exposure <strong id="evVal">0.0</strong></span>
+            <input type="range" id="evSlider" min="-2" max="2" step="0.1" value="0" />
+          </label>
+          <label class="slider-control">
+            <span>Warmth <strong id="warmthVal">+8</strong></span>
+            <input type="range" id="warmthSlider" min="-30" max="30" step="2" value="8" />
+          </label>
+        </div>
+      </section>
+
+      <!-- Utility Quick Strip -->
+      <div class="utility-strip">
+        <button type="button" class="util-btn" id="btnAspect" aria-label="Aspect ratio: 4 by 3">4:3</button>
+        <button type="button" class="util-btn" id="btnStylesToggle" aria-expanded="false" aria-controls="stylesDrawer">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="9" cy="10" r="5" />
+            <circle cx="15" cy="10" r="5" />
+            <circle cx="12" cy="15" r="5" />
+          </svg>
+          <span id="activeStyleName">iPhone Vivid</span>
+        </button>
+        <button type="button" class="util-btn util-upscale" id="btnUpscale4k" aria-pressed="true" title="4K enhanced photo export">
+          4K Export
+        </button>
+      </div>
+
+      <!-- Mode Carousel -->
+      <nav class="mode-carousel" aria-label="Camera modes">
+        <div class="mode-track" id="modeTrack" focusgroup="toolbar wrap">
+          <button type="button" class="mode-btn" data-mode="cinematic">CINEMATIC</button>
+          <button type="button" class="mode-btn" data-mode="video">VIDEO</button>
+          <button type="button" class="mode-btn active" data-mode="photo" aria-current="true">PHOTO</button>
+          <button type="button" class="mode-btn" data-mode="portrait">PORTRAIT</button>
+          <button type="button" class="mode-btn" data-mode="pro">PRO</button>
+        </div>
+      </nav>
+
+      <!-- Primary Shutter Row -->
+      <div class="shutter-row">
+        <button type="button" class="gallery-thumb-btn" id="btnOpenGallery" aria-label="Open captured gallery">
+          <img id="galleryThumbImg" alt="" hidden />
+          <svg id="galleryEmptyIcon" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="5" width="18" height="14" rx="3" />
+            <circle cx="9" cy="10" r="1.6" />
+            <path d="M5 17l4.5-4.5 3.5 3.5 2.5-2.5L19 17" />
+          </svg>
+          <span class="gallery-count" id="galleryCount" hidden>0</span>
+        </button>
+
+        <div class="shutter-center">
+          <button type="button" class="aux-rec-btn" id="btnPauseRec" aria-label="Pause recording" hidden>
+            <svg id="pauseIcon" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="6" y="5" width="4" height="14" rx="1" />
+              <rect x="14" y="5" width="4" height="14" rx="1" />
+            </svg>
+          </button>
+
+          <button type="button" class="shutter-btn" id="btnShutter" aria-label="Take photo">
+            <span class="shutter-inner"></span>
+          </button>
+
+          <button type="button" class="aux-rec-btn" id="btnSnapWhileRec" aria-label="Capture photo while recording" hidden>
+            <span class="snap-dot"></span>
+          </button>
+        </div>
+
+        <button type="button" class="flip-btn" id="btnFlipCamera" aria-label="Switch front and rear camera" title="Flip camera">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M20 7h-3l-1.5-2h-7L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2z" />
+            <path d="M15.5 13a3.5 3.5 0 0 1-6.1 2.3M8.5 13a3.5 3.5 0 0 1 6.1-2.3" />
+            <path d="M14.7 10.7h1.9V8.8M9.3 15.3H7.4v1.9" />
+          </svg>
+        </button>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Quality & Sensor Settings Dialog -->
+  <dialog id="qualityDialog" class="glass-dialog" closedby="any" aria-labelledby="qualityDialogTitle">
+    <div class="dialog-header">
+      <h1 id="qualityDialogTitle">Resolution &amp; FPS</h1>
+      <button type="button" class="dialog-close" data-close-dialog="qualityDialog" aria-label="Close">×</button>
+    </div>
+    <p class="dialog-subtitle">
+      App pehle selected quality sensor se mangta hai. Agar phone support na kare, to smooth highest supported mode apne aap chunta hai.
+    </p>
+
+    <div class="quality-list" role="radiogroup" aria-label="Capture quality">
+      <button type="button" class="quality-option active" data-quality="4k60">
+        <div>
+          <strong>4K • 60 fps (Online Master)</strong>
+          <span>Native 4K request + high-bitrate 4K upscaled video output</span>
+        </div>
+        <span class="q-tag recommended">4K 60</span>
+      </button>
+      <button type="button" class="quality-option" data-quality="2k30">
+        <div>
+          <strong>2K QHD • 30 fps</strong>
+          <span>2560×1440 — Infinix Hot 50 5G peak native</span>
+        </div>
+        <span class="q-tag recommended">Best Photo</span>
+      </button>
+      <button type="button" class="quality-option" data-quality="1080p60">
+        <div>
+          <strong>1080p FHD • 60 fps</strong>
+          <span>1920×1080 — ultra smooth iPhone-feel motion</span>
+        </div>
+        <span class="q-tag recommended">Smoothest</span>
+      </button>
+      <button type="button" class="quality-option" data-quality="1080p30">
+        <div>
+          <strong>1080p FHD • 30 fps</strong>
+          <span>Best low-light brightness &amp; battery life</span>
+        </div>
+        <span class="q-tag">Night</span>
+      </button>
+    </div>
+
+    <div class="dialog-section">
+      <label class="toggle-row">
+        <div>
+          <strong>4K Video Master (2160p @ 60fps)</strong>
+          <span>Low-load preview + crisp 4K high-bitrate video export (upscaled if phone caps at 1080p/2K)</span>
+        </div>
+        <input type="checkbox" id="chkVideo4kMaster" checked />
+      </label>
+
+      <label class="toggle-row">
+        <div>
+          <strong>4K Photo Upscale Export</strong>
+          <span>Enhanced JPEG ko crisp 3840px resolution me save karein</span>
+        </div>
+        <input type="checkbox" id="chkUpscale4k" checked />
+      </label>
+
+      <label class="toggle-row">
+        <div>
+          <strong>Smart HDR Clarity Engine</strong>
+          <span>Shadow lift + DSLR edge sharpening photo click par lagayein</span>
+        </div>
+        <input type="checkbox" id="chkSmartHdr" checked />
+      </label>
+
+      <label class="toggle-row">
+        <div>
+          <strong>High-Bitrate Video (12 Mbps)</strong>
+          <span>Saaf details aur kam pixelation ke liye</span>
+        </div>
+        <input type="checkbox" id="chkHighBitrate" checked />
+      </label>
+
+      <label class="toggle-row">
+        <div>
+          <strong>Horizon Level Guide</strong>
+          <span>Seedha frame rakhne ke liye subtle line</span>
+        </div>
+        <input type="checkbox" id="chkLevel" checked />
+      </label>
+    </div>
+
+    <div class="dialog-footer">
+      <button type="button" class="btn-secondary" id="btnRetryCamera">Reconnect Camera</button>
+      <button type="button" class="btn-primary" data-close-dialog="qualityDialog">Done</button>
+    </div>
+  </dialog>
+
+  <!-- Gallery & Before/After Compare Dialog -->
+  <dialog id="galleryDialog" class="glass-dialog gallery-dialog" closedby="any" aria-labelledby="galleryDialogTitle">
+    <div class="dialog-header">
+      <h1 id="galleryDialogTitle">Captures (<span id="galleryDialogCount">0</span>)</h1>
+      <div class="dialog-header-actions">
+        <button type="button" class="btn-ghost-danger" id="btnClearGallery" hidden>Clear All</button>
+        <button type="button" class="dialog-close" data-close-dialog="galleryDialog" aria-label="Close gallery">×</button>
+      </div>
+    </div>
+
+    <div class="gallery-empty" id="galleryEmptyState">
+      <p>Abhi koi photo ya video nahi li gayi hai.</p>
+      <span>Shutter button dabayein — aapke captures yahan bina cloud storage ke milenge.</span>
+    </div>
+
+    <div class="gallery-viewer" id="galleryViewer" hidden>
+      <div class="viewer-stage" id="viewerStage">
+        <!-- Before / After comparison for photos -->
+        <div class="compare-wrap" id="compareWrap" hidden>
+          <img id="imgAfter" alt="Enhanced photo" />
+          <div class="compare-before" id="compareBefore">
+            <img id="imgBefore" alt="Original unenhanced photo" />
+          </div>
+          <span class="compare-badge badge-left">Original</span>
+          <span class="compare-badge badge-right">Lumina</span>
+          <input
+            type="range"
+            id="compareSlider"
+            class="compare-range"
+            min="0"
+            max="100"
+            value="0"
+            aria-label="Slide to compare original and enhanced photo"
+          />
+          <div class="compare-divider" id="compareDivider" aria-hidden="true"></div>
+        </div>
+
+        <video id="videoPlayback" controls playsinline hidden></video>
+      </div>
+
+      <div class="viewer-meta" id="viewerMeta"></div>
+
+      <div class="viewer-actions">
+        <button type="button" class="btn-primary" id="btnDownloadItem">Save to Phone</button>
+        <button type="button" class="btn-secondary" id="btnShareItem">Share</button>
+        <button type="button" class="btn-ghost-danger" id="btnDeleteItem">Delete</button>
+      </div>
+
+      <div class="viewer-strip" id="viewerStrip" aria-label="Recent captures"></div>
+    </div>
+  </dialog>
+
+  <!-- Infinix Hot 50 5G & Camera Truth Dialog -->
+  <dialog id="infoDialog" class="glass-dialog" closedby="any" aria-labelledby="infoDialogTitle">
+    <div class="dialog-header">
+      <h1 id="infoDialogTitle">Infinix Hot 50 5G Guide</h1>
+      <button type="button" class="dialog-close" data-close-dialog="infoDialog" aria-label="Close">×</button>
+    </div>
+
+    <div class="info-content">
+      <div class="info-card">
+        <strong>Seedhi Baat: 4K 60fps ka Sach</strong>
+        <p>
+          Infinix Hot 50 5G me <strong>48MP Sony IMX582 (f/1.79)</strong> sensor hai — jo kaafi achha hai! Lekin iske <strong>Dimensity 6300</strong> chip ka native video encoder <strong>2K@30fps</strong> aur <strong>1080p@60fps</strong> tak hi support karta hai.
+          Duniya ka koi bhi online web app hardware limit ko tod kar asli 4K@60fps record nahi kar sakta.
+        </p>
+      </div>
+
+      <div class="info-card">
+        <strong>Phir Yeh App iPhone Jaisa Look Kaise Deta Hai?</strong>
+        <ul>
+          <li><strong>Smart HDR Tone Lift:</strong> Dark shadows ko naturally uthata hai aur sky ko blow-out se bachata hai.</li>
+          <li><strong>DSLR Clarity Sharpening:</strong> Real edge sharpening bina over-processed halo ke.</li>
+          <li><strong>Portrait Bokeh (f/1.4–f/8.0):</strong> Focus point set karke natural soft background blur.</li>
+          <li><strong>4K Photo Export:</strong> Sharp 3840px upscaled JPEG save karne ka option.</li>
+          <li><strong>Smooth 1080p60 / 2K30 Video:</strong> High bitrate recording seedhe aapke browser se.</li>
+        </ul>
+      </div>
+
+      <div class="info-card">
+        <strong>Zero Storage App Install Kaise Karein</strong>
+        <p>
+          Phone ke Chrome me 3-dot menu dabayein aur <strong>"Add to Home screen"</strong> select karein. Yeh bilkul lightweight app ki tarah khulega aur phone ki storage nahi bharega.
+        </p>
+      </div>
+
+      <div class="info-card info-hardware" id="hardwareStats">
+        <strong>Live Sensor Report</strong>
+        <p id="hardwareStatsText">Camera start karein — real resolution aur supported modes yahan dikhenge.</p>
+      </div>
+    </div>
+
+    <div class="dialog-footer">
+      <button type="button" class="btn-primary" data-close-dialog="infoDialog">Samajh Gaya</button>
+    </div>
+  </dialog>
+
+  <script type="module" src="./app.js?v=4"></script>
+</body>
+</html>

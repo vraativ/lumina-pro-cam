@@ -1,0 +1,13 @@
+{
+  "name": "lumina-pro-cam",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Zero-storage online iPhone-style Pro Camera web app with computational clarity, portrait bokeh, smooth video recording, and 4K photo export.",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
