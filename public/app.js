@@ -1,48 +1,21 @@
-// Lumina Pro Cam v5 — Ultra-Smooth GPU-Direct Camera Engine
-// 1. Live preview runs directly on GPU-composited <video> (0% Canvas2D copy lag!)
-// 2. Real video recording captures native hardware MediaStream (zero audio-only bug!)
-// 3. Photos prefer hardware ImageCapture.takePhoto() (real ISP denoise & 48MP pipeline!)
-//    with 3-frame noise reduction + edge-aware sharpening fallback + 4K export.
+// Lumina Cam v7 — Ultra-Simple Photo & Video Camera
+// - Pure GPU <video> preview (zero lag, zero unwanted blur, zero extra clutter)
+// - Automatic YCbCr AI Photo Clean (kills blue/yellow/red dot noise + edge sharpening)
+// - Hardware H.264 smooth video recording (sane bitrate, 1s chunks, real audio)
 
-const STYLES = {
-  natural: { label: 'Natural', contrast: 1.04, saturate: 1.03, brightness: 1.02, warmth: 2, shadows: 0.14, highlights: 0.1, vignette: 0.08, grayscale: 0 },
-  vivid: { label: 'iPhone Vivid', contrast: 1.1, saturate: 1.22, brightness: 1.04, warmth: 8, shadows: 0.22, highlights: 0.16, vignette: 0.12, grayscale: 0 },
-  warm: { label: 'Warm Gold', contrast: 1.07, saturate: 1.16, brightness: 1.04, warmth: 18, shadows: 0.18, highlights: 0.12, vignette: 0.14, grayscale: 0 },
-  rich: { label: 'Rich HDR', contrast: 1.18, saturate: 1.12, brightness: 1.0, warmth: 4, shadows: 0.28, highlights: 0.24, vignette: 0.22, grayscale: 0 },
-  dslr: { label: 'DSLR Crisp', contrast: 1.12, saturate: 1.08, brightness: 1.02, warmth: 0, shadows: 0.2, highlights: 0.18, vignette: 0.22, grayscale: 0 },
-  cine: { label: 'Cool Cine', contrast: 1.14, saturate: 0.92, brightness: 0.99, warmth: -12, shadows: 0.14, highlights: 0.2, vignette: 0.28, grayscale: 0 },
-  noir: { label: 'Noir B&W', contrast: 1.24, saturate: 0, brightness: 1.01, warmth: 0, shadows: 0.18, highlights: 0.22, vignette: 0.3, grayscale: 1 }
-};
-
-const QUALITY_PRESETS = {
-  '1080p60': { label: '1080p', fpsLabel: '60', width: 1920, height: 1080, fps: 60, bitrate: 10_000_000 },
-  '2k30': { label: '2K', fpsLabel: '30', width: 2560, height: 1440, fps: 30, bitrate: 14_000_000 },
-  '4k30': { label: '4K', fpsLabel: '30', width: 3840, height: 2160, fps: 30, bitrate: 18_000_000 },
-  '1080p30': { label: '1080p', fpsLabel: '30', width: 1920, height: 1080, fps: 30, bitrate: 7_000_000 }
+const PRESETS = {
+  '720p30': { label: '720p', width: 1280, height: 720, fps: 30, bitrate: 3_000_000 },
+  '1080p30': { label: '1080p', width: 1920, height: 1080, fps: 30, bitrate: 4_500_000 },
+  '2k30': { label: '2K', width: 2560, height: 1440, fps: 30, bitrate: 7_000_000 }
 };
 
 const state = {
-  mode: 'photo',
-  styleKey: 'vivid',
-  qualityKey: '1080p60',
+  mode: 'photo', // 'photo' | 'video'
+  qualityKey: '1080p30',
   facingMode: 'environment',
   zoom: 1,
   usingHwZoom: false,
-  ev: 0,
-  sharpness: 40,
-  denoise: 65,
-  aperture: 1.8,
-  timerSec: 0,
   flashOn: false,
-  gridOn: true,
-  levelOn: true,
-  hdrOn: true,
-  denoiseOn: true,
-  hwPhotoOn: true,
-  upscale4k: true,
-  micOn: true,
-  focusX: 0.5,
-  focusY: 0.4,
   stream: null,
   audioStream: null,
   videoTrack: null,
@@ -53,21 +26,14 @@ const state = {
   activeFps: 0,
   isLive: false,
   isRecording: false,
-  isPaused: false,
   recorder: null,
   recChunks: [],
   recStartMs: 0,
-  recPausedMs: 0,
   recTimerId: null,
-  audioCtx: null,
-  audioAnalyser: null,
-  audioRafId: null,
   captures: [],
   activeCaptureId: null,
   toastTimer: null,
-  focusHideTimer: null,
-  modeSplashTimer: null,
-  countdownActive: false,
+  focusTimer: null,
   pinchStartDist: null,
   pinchStartZoom: 1
 };
@@ -75,148 +41,81 @@ const state = {
 const $ = (id) => document.getElementById(id);
 const app = $('cameraApp');
 const video = $('cameraVideo');
-const viewfinderFrame = $('viewfinderFrame');
-const bokehOverlay = $('bokehOverlay');
-const vignetteOverlay = $('vignetteOverlay');
-const modeSplash = $('modeSplash');
-const gridOverlay = $('gridOverlay');
-const horizonLevel = $('horizonLevel');
-const levelBar = $('levelBar');
-const focusReticle = $('focusReticle');
-const quickEvSlider = $('quickEvSlider');
+const viewfinder = $('viewfinder');
+const focusBox = $('focusBox');
 const captureFlash = $('captureFlash');
 const screenFlash = $('screenFlash');
-const countdownOverlay = $('countdownOverlay');
+const aiPill = $('aiPill');
+const toast = $('toast');
 const permissionOverlay = $('permissionOverlay');
 const permissionNote = $('permissionNote');
 const liveStatus = $('liveStatus');
 const statusText = $('statusText');
-const sensorReadout = $('sensorReadout');
-const sensorReadoutText = $('sensorReadoutText');
-const apertureChip = $('apertureChip');
-const apertureVal = $('apertureVal');
-const apertureSlider = $('apertureSlider');
-const stylesDrawer = $('stylesDrawer');
-const stylesTrack = $('stylesTrack');
-const modeTrack = $('modeTrack');
-const btnStylesToggle = $('btnStylesToggle');
-const btnVidStyles = $('btnVidStyles');
-const activeStyleName = $('activeStyleName');
-const photoQuickStrip = $('photoQuickStrip');
-const videoQuickStrip = $('videoQuickStrip');
-const btnHdr = $('btnHdr');
-const btnDenoise = $('btnDenoise');
-const btnUpscale4k = $('btnUpscale4k');
-const btnVidResQuick = $('btnVidResQuick');
-const btnMicToggle = $('btnMicToggle');
-const btnFlash = $('btnFlash');
-const btnTimer = $('btnTimer');
-const timerBadge = $('timerBadge');
-const btnGrid = $('btnGrid');
-const btnQuality = $('btnQuality');
 const qualityLabel = $('qualityLabel');
-const fpsLabel = $('fpsLabel');
-const btnInfo = $('btnInfo');
-const btnFlipCamera = $('btnFlipCamera');
-const btnShutter = $('btnShutter');
-const btnPauseRec = $('btnPauseRec');
-const btnSnapWhileRec = $('btnSnapWhileRec');
 const recIndicator = $('recIndicator');
 const recTime = $('recTime');
-const recResTag = $('recResTag');
-const audioMeterFill = $('audioMeterFill');
+const btnZoom = $('btnZoom');
+const btnFlash = $('btnFlash');
+const btnShutter = $('btnShutter');
+const btnFlipCamera = $('btnFlipCamera');
+const btnQuality = $('btnQuality');
 const btnOpenGallery = $('btnOpenGallery');
 const galleryThumbImg = $('galleryThumbImg');
 const galleryEmptyIcon = $('galleryEmptyIcon');
 const galleryCount = $('galleryCount');
-const toast = $('toast');
-const sharpSlider = $('sharpSlider');
-const sharpVal = $('sharpVal');
-const denoiseSlider = $('denoiseSlider');
-const denoiseVal = $('denoiseVal');
-const evSlider = $('evSlider');
-const evVal = $('evVal');
-const chkHwPhoto = $('chkHwPhoto');
-const chkUpscale4k = $('chkUpscale4k');
-const chkDenoise = $('chkDenoise');
-const chkSmartHdr = $('chkSmartHdr');
-const chkLevel = $('chkLevel');
-const hardwareStatsText = $('hardwareStatsText');
 const qualityDialog = $('qualityDialog');
 const galleryDialog = $('galleryDialog');
-const infoDialog = $('infoDialog');
 
-function showToast(msg, ms = 2200) {
+function showToast(msg, ms = 2000) {
   toast.textContent = msg;
   toast.hidden = false;
   clearTimeout(state.toastTimer);
   state.toastTimer = setTimeout(() => { toast.hidden = true; }, ms);
 }
 
-function syncRangeSlider(el) {
-  if (!el) return;
-  el.style.setProperty('--attr-min', el.min || 0);
-  el.style.setProperty('--attr-max', el.max || 100);
-  el.style.setProperty('--control-value', el.value);
-}
-
-// Modern Web Guidance: <dialog closedby="any"> fallback
+// <dialog closedby="any"> fallback for older browsers
 if (!('closedBy' in HTMLDialogElement.prototype)) {
-  const outside = (e, dlg) => {
-    const r = dlg.getBoundingClientRect();
+  const out = (e, d) => {
+    const r = d.getBoundingClientRect();
     return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
   };
-  for (const dlg of document.querySelectorAll('dialog[closedby="any"]')) {
-    let downOutside = false;
-    dlg.addEventListener('pointerdown', (e) => { downOutside = outside(e, dlg); });
-    dlg.addEventListener('pointerup', (e) => { if (downOutside && outside(e, dlg)) dlg.close(); });
+  for (const d of document.querySelectorAll('dialog[closedby="any"]')) {
+    let down = false;
+    d.addEventListener('pointerdown', (e) => { down = out(e, d); });
+    d.addEventListener('pointerup', (e) => { if (down && out(e, d)) d.close(); });
   }
 }
 
-// Apply ALL live visual effects purely via GPU CSS properties (ZERO JS per-frame lag!)
-function syncLiveGpuStyles() {
-  const s = STYLES[state.styleKey];
-  const evMult = Math.pow(2, state.ev * 0.42);
-  const bright = (s.brightness * evMult).toFixed(3);
-  const sepia = !s.grayscale && s.warmth > 0 ? Math.min(0.24, s.warmth / 120).toFixed(3) : '0';
-  const hue = !s.grayscale && s.warmth < 0 ? Math.max(-18, s.warmth * 0.45).toFixed(1) : '0';
-  const filter = `brightness(${bright}) contrast(${s.contrast.toFixed(2)}) saturate(${s.saturate.toFixed(2)}) sepia(${sepia}) hue-rotate(${hue}deg) grayscale(${s.grayscale})`;
-  video.style.setProperty('--video-filter', filter);
-
-  const mirror = state.facingMode === 'user' ? -1 : 1;
-  const cssZoom = state.usingHwZoom ? 1 : Math.max(1, state.zoom);
-  video.style.setProperty('--video-mirror', String(mirror));
-  video.style.setProperty('--video-zoom', cssZoom.toFixed(2));
-
-  const blurPx =
-    state.mode === 'portrait'
-      ? Math.max(0, (8.2 - state.aperture) * 2.2)
-      : state.mode === 'cinematic'
-      ? 5
-      : 0;
-  bokehOverlay.style.setProperty('--bokeh-px', `${blurPx.toFixed(1)}px`);
-  bokehOverlay.style.setProperty('--focus-x', `${(state.focusX * 100).toFixed(1)}%`);
-  bokehOverlay.style.setProperty('--focus-y', `${(state.focusY * 100).toFixed(1)}%`);
-  vignetteOverlay.style.setProperty('--vignette', String(state.mode === 'cinematic' ? Math.max(0.28, s.vignette) : s.vignette));
+function syncZoomCss() {
+  video.style.setProperty('--video-mirror', state.facingMode === 'user' ? '-1' : '1');
+  video.style.setProperty('--video-zoom', (state.usingHwZoom ? 1 : state.zoom).toFixed(2));
+  btnZoom.textContent = `${state.zoom}×`;
 }
 
-// Start / Switch Camera Stream smoothly (optimized separately for Photo vs Video!)
-async function startCamera(requestedKey = state.qualityKey) {
+function formatRes(w, h) {
+  const m = Math.max(w, h);
+  if (m >= 2200) return '2K';
+  if (m >= 1600) return '1080p';
+  return '720p';
+}
+
+function updateStatus() {
+  qualityLabel.textContent = PRESETS[state.qualityKey].label;
+  liveStatus.classList.toggle('is-live', state.isLive);
+  statusText.textContent = state.isLive ? `${formatRes(state.activeWidth, state.activeHeight)} • ${state.activeFps}` : 'READY';
+}
+
+async function startCamera(key = state.qualityKey) {
   stopStreams();
-  const preset = QUALITY_PRESETS[requestedKey] || QUALITY_PRESETS['1080p60'];
+  const preset = PRESETS[key] || PRESETS['1080p30'];
 
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    permissionNote.textContent = 'Camera sirf HTTPS link par chalta hai. Chrome me live link kholein.';
-    showToast('HTTPS link zaroori hai real camera ke liye');
+    permissionNote.textContent = 'Camera sirf HTTPS link par chalta hai.';
     return false;
   }
 
-  // Smooth constraint negotiation: Video prioritizes requested fps; Photo prioritizes clean detail
-  const isVideoMode = state.mode === 'video' || state.mode === 'cinematic';
   const attempts = [
     { w: preset.width, h: preset.height, fps: preset.fps },
-    isVideoMode ? { w: 1920, h: 1080, fps: 60 } : { w: 2560, h: 1440, fps: 30 },
-    { w: 1920, h: 1080, fps: 30 },
     { w: 1280, h: 720, fps: 30 },
     { w: null, h: null, fps: null }
   ];
@@ -242,9 +141,8 @@ async function startCamera(requestedKey = state.qualityKey) {
   if (!stream) {
     const denied = lastErr && (lastErr.name === 'NotAllowedError' || lastErr.name === 'PermissionDeniedError');
     permissionNote.textContent = denied
-      ? 'Camera permission blocked hai. Address bar lock icon se Camera Allow karein.'
-      : 'Camera access nahi mila. Retry button dabayein ya Chrome me kholein.';
-    showToast(denied ? 'Camera permission Allow karein' : 'Camera unavailable — Retry karein');
+      ? 'Camera blocked hai. Address bar lock icon se Allow karein.'
+      : 'Camera start nahi hua. Button dobara dabayein.';
     return false;
   }
 
@@ -253,36 +151,24 @@ async function startCamera(requestedKey = state.qualityKey) {
   video.srcObject = stream;
   await video.play().catch(() => {});
 
-  // Setup hardware ImageCapture for real ISP high-res, low-noise photos!
   state.imageCapture = typeof window.ImageCapture === 'function' ? new window.ImageCapture(state.videoTrack) : null;
-
-  const settings = state.videoTrack.getSettings ? state.videoTrack.getSettings() : {};
-  state.activeWidth = settings.width || video.videoWidth || 1280;
-  state.activeHeight = settings.height || video.videoHeight || 720;
-  state.activeFps = Math.round(settings.frameRate || preset.fps || 30);
+  const s = state.videoTrack.getSettings ? state.videoTrack.getSettings() : {};
+  state.activeWidth = s.width || video.videoWidth || 1280;
+  state.activeHeight = s.height || video.videoHeight || 720;
+  state.activeFps = Math.round(s.frameRate || preset.fps || 30);
   state.capabilities = state.videoTrack.getCapabilities ? state.videoTrack.getCapabilities() : {};
   state.usingHwZoom = Boolean(state.capabilities?.zoom);
   state.isLive = true;
 
-  // Enable continuous autofocus & auto-exposure for sharp, clean frames
   const adv = {};
   if (state.capabilities?.focusMode?.includes('continuous')) adv.focusMode = 'continuous';
   if (state.capabilities?.exposureMode?.includes('continuous')) adv.exposureMode = 'continuous';
   if (state.capabilities?.whiteBalanceMode?.includes('continuous')) adv.whiteBalanceMode = 'continuous';
-  if (Object.keys(adv).length > 0) {
-    state.videoTrack.applyConstraints({ advanced: [adv] }).catch(() => {});
-  }
+  if (Object.keys(adv).length) state.videoTrack.applyConstraints({ advanced: [adv] }).catch(() => {});
 
   permissionOverlay.hidden = true;
-  syncLiveGpuStyles();
-  updateStatusUi();
-  updateHardwareReport();
-
-  if (requestedKey === '4k30' && Math.max(state.activeWidth, state.activeHeight) < 3000) {
-    showToast(`Phone max: ${state.activeWidth}×${state.activeHeight} @ ${state.activeFps}fps`, 2800);
-  } else {
-    showToast(`Live: ${state.activeWidth}×${state.activeHeight} • ${state.activeFps}fps`, 2000);
-  }
+  syncZoomCss();
+  updateStatus();
   return true;
 }
 
@@ -294,605 +180,400 @@ function stopStreams() {
     state.imageCapture = null;
   }
   state.isLive = false;
-  stopAudioStream();
-}
-
-function stopAudioStream() {
-  if (state.audioRafId) {
-    cancelAnimationFrame(state.audioRafId);
-    state.audioRafId = null;
-  }
-  if (state.audioCtx) {
-    state.audioCtx.close().catch(() => {});
-    state.audioCtx = null;
-    state.audioAnalyser = null;
-  }
   if (state.audioStream) {
     state.audioStream.getTracks().forEach((t) => t.stop());
     state.audioStream = null;
   }
 }
 
-function formatResTag(w, h) {
-  const m = Math.max(w, h);
-  if (m >= 3500) return '4K';
-  if (m >= 2200) return '2K';
-  if (m >= 1600) return '1080p';
-  if (m >= 1000) return '720p';
-  return `${Math.min(w, h)}p`;
-}
-
-function updateStatusUi() {
-  const preset = QUALITY_PRESETS[state.qualityKey] || QUALITY_PRESETS['1080p60'];
-  qualityLabel.textContent = preset.label;
-  fpsLabel.textContent = preset.fpsLabel;
-  btnVidResQuick.textContent = `${preset.label} • ${preset.fpsLabel}`;
-
-  liveStatus.classList.toggle('is-live', state.isLive);
-  if (state.isLive) {
-    const tag = formatResTag(state.activeWidth, state.activeHeight);
-    statusText.textContent = `${tag} • ${state.activeFps}`;
-    sensorReadout.hidden = false;
-    sensorReadoutText.textContent =
-      state.mode === 'video' || state.mode === 'cinematic'
-        ? `DIRECT VIDEO • ${state.activeWidth}×${state.activeHeight} @ ${state.activeFps}fps`
-        : `${state.imageCapture && state.hwPhotoOn ? 'ISP PHOTO' : 'LIVE PHOTO'} • ${state.activeWidth}×${state.activeHeight}${state.denoiseOn ? ' • NR' : ''}${state.upscale4k ? ' • 4K' : ''}`;
-  } else {
-    statusText.textContent = 'READY';
-    sensorReadout.hidden = true;
-  }
-}
-
-function updateHardwareReport() {
-  if (!state.isLive || !state.capabilities) {
-    hardwareStatsText.textContent = 'Live sensor stats dekhne ke liye "Camera Chalu Karein" dabayein.';
-    return;
-  }
-  const wMax = state.capabilities.width?.max || state.activeWidth;
-  const hMax = state.capabilities.height?.max || state.activeHeight;
-  const fpsMax = state.capabilities.frameRate?.max ? Math.round(state.capabilities.frameRate.max) : state.activeFps;
-  hardwareStatsText.textContent =
-    `Active: ${state.activeWidth}×${state.activeHeight}@${state.activeFps}fps | ` +
-    `Max: ${wMax}×${hMax}@${fpsMax}fps | ` +
-    `ISP Photo: ${state.imageCapture ? 'Yes' : 'No'} | ` +
-    `HW Zoom: ${state.capabilities.zoom ? 'Yes' : 'CSS'} | ` +
-    `Torch: ${state.capabilities.torch ? 'Yes' : 'Screen'}`;
-}
-
 // ================================================================
-//  PHOTO CAPTURE PIPELINE (ISP takePhoto + Noise Reduction + 4K)
+//  AUTOMATIC AI PHOTO CLEANER (Removes blue/yellow/red dot noise!)
 // ================================================================
-function buildToneLut(shadowsAmt, highlightsAmt, evStop) {
-  const lut = new Uint8ClampedArray(256);
-  const evGain = Math.pow(2, evStop * 0.42);
-  for (let i = 0; i < 256; i++) {
-    let x = Math.min(1, (i / 255) * evGain);
-    if (state.hdrOn) {
-      // Gentle Smart HDR curve: lifts dark shadows softly, rolls off bright skies
-      x += shadowsAmt * Math.pow(1 - x, 2.2) * Math.sin(x * Math.PI) * 0.5;
-      x -= highlightsAmt * Math.pow(x, 2.4) * (1 - x * 0.3) * 0.32;
-    }
-    lut[i] = Math.max(0, Math.min(255, Math.round(x * 255)));
+function median9(a) {
+  for (let i = 0; i < 5; i++) {
+    let min = i;
+    for (let j = i + 1; j < 9; j++) if (a[j] < a[min]) min = j;
+    if (min !== i) { const t = a[i]; a[i] = a[min]; a[min] = t; }
   }
-  return lut;
+  return a[4];
 }
 
-// Fast bilateral-lite noise reduction + edge-aware sharpening (NO halo, NO grain boost!)
-function enhancePhotoPixels(canvas, styleKey) {
+function cleanPhotoWithAI(canvas) {
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   const w = canvas.width;
   const h = canvas.height;
-  const imgData = ctx.getImageData(0, 0, w, h);
-  const data = imgData.data;
-  const s = STYLES[styleKey];
-  const lut = buildToneLut(s.shadows, s.highlights, state.ev);
+  const img = ctx.getImageData(0, 0, w, h);
+  const d = img.data;
+  const n = w * h;
 
-  const warmR = s.grayscale ? 0 : s.warmth * 0.85;
-  const warmG = s.grayscale ? 0 : s.warmth * 0.18;
-  const warmB = s.grayscale ? 0 : -s.warmth * 0.9;
+  const Y = new Float32Array(n);
+  let Cb = new Float32Array(n);
+  let Cr = new Float32Array(n);
+  const hist = new Uint32Array(256);
+  let sumR = 0, sumG = 0, sumB = 0, sumY = 0, samples = 0;
 
-  // Pass 1: HDR tone curve + color style grade
-  for (let i = 0; i < data.length; i += 4) {
-    let r = lut[data[i]] + warmR;
-    let g = lut[data[i + 1]] + warmG;
-    let b = lut[data[i + 2]] + warmB;
-
-    r = (r - 128) * s.contrast + 128;
-    g = (g - 128) * s.contrast + 128;
-    b = (b - 128) * s.contrast + 128;
-
-    const luma = 0.299 * r + 0.587 * g + 0.114 * b;
-    if (s.grayscale) {
-      r = g = b = luma;
-    } else {
-      r = luma + (r - luma) * s.saturate;
-      g = luma + (g - luma) * s.saturate;
-      b = luma + (b - luma) * s.saturate;
-    }
-
-    data[i] = Math.max(0, Math.min(255, r));
-    data[i + 1] = Math.max(0, Math.min(255, g));
-    data[i + 2] = Math.max(0, Math.min(255, b));
+  for (let i = 0, p = 0; i < n; i++, p += 4) {
+    const r = d[p], g = d[p + 1], b = d[p + 2];
+    const y = 0.299 * r + 0.587 * g + 0.114 * b;
+    Y[i] = y;
+    Cb[i] = -0.168736 * r - 0.331264 * g + 0.5 * b + 128;
+    Cr[i] = 0.5 * r - 0.418688 * g - 0.081312 * b + 128;
+    hist[Math.min(255, Math.max(0, Math.round(y)))]++;
+    if ((i & 7) === 0) { sumR += r; sumG += g; sumB += b; sumY += y; samples++; }
   }
 
-  // Pass 2: Edge-aware denoise + luminance sharpening (only on reasonable size to avoid OOM)
-  const doSpatial = w * h <= 5_200_000;
-  if (doSpatial && (state.denoiseOn && state.denoise > 10 || state.sharpness > 8)) {
-    const src = new Uint8ClampedArray(data);
-    const stride = w * 4;
-    const nrThresh = 10 + (state.denoise / 100) * 18; // flattens grain in skin/sky, preserves real edges
-    const nrStrength = state.denoiseOn ? (state.denoise / 100) * 0.48 : 0;
-    const sharpAmt = (state.sharpness / 100) * 0.65;
+  const avgY = sumY / Math.max(1, samples);
+  const isLowLight = avgY < 96;
 
+  // Estimate noise level
+  let nSum = 0, nCnt = 0;
+  for (let y = 2; y < h - 2; y += 4) {
+    for (let x = 2; x < w - 2; x += 4) {
+      const idx = y * w + x;
+      const diff = Math.abs(2 * Y[idx] - Y[idx - 1] - Y[idx + 1]);
+      if (diff < 28) { nSum += diff; nCnt++; }
+    }
+  }
+  const estNoise = nCnt > 0 ? nSum / nCnt : 3;
+
+  // 1) YCbCr 3x3 Median on Cb/Cr ONLY — wipes out blue, yellow, red color dots!
+  const passes = isLowLight || estNoise > 4 ? 2 : 1;
+  const wCb = new Float32Array(9);
+  const wCr = new Float32Array(9);
+  for (let pass = 0; pass < passes; pass++) {
+    const nCb = new Float32Array(Cb);
+    const nCr = new Float32Array(Cr);
     for (let y = 1; y < h - 1; y++) {
-      let idx = y * stride + 4;
+      const row = y * w;
       for (let x = 1; x < w - 1; x++) {
-        for (let c = 0; c < 3; c++) {
-          const cur = src[idx + c];
-          const avg =
-            (src[idx - stride + c] + src[idx + stride + c] + src[idx - 4 + c] + src[idx + 4 + c]) * 0.25;
-          const diff = cur - avg;
-          const absDiff = Math.abs(diff);
-
-          let out = cur;
-          if (nrStrength > 0 && absDiff < nrThresh) {
-            // Smooth out flat-area sensor noise gently
-            out = cur - diff * nrStrength;
-          } else if (sharpAmt > 0 && absDiff > 4.5 && absDiff < 68) {
-            // Sharpen true edges only (never amplifies noise or halos!)
-            out = cur + diff * sharpAmt;
+        const idx = row + x;
+        let k = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          const rr = (y + dy) * w;
+          for (let dx = -1; dx <= 1; dx++) {
+            const ni = rr + x + dx;
+            wCb[k] = Cb[ni];
+            wCr[k] = Cr[ni];
+            k++;
           }
-          data[idx + c] = Math.max(0, Math.min(255, out));
         }
-        idx += 4;
+        const mCb = median9(wCb);
+        const mCr = median9(wCr);
+        const a = Y[idx] < 80 ? 1.0 : Y[idx] < 145 ? 0.85 : 0.7;
+        nCb[idx] = Cb[idx] + (mCb - Cb[idx]) * a;
+        nCr[idx] = Cr[idx] + (mCr - Cr[idx]) * a;
+      }
+    }
+    Cb = nCb;
+    Cr = nCr;
+  }
+
+  // 2) Adaptive shadow luminance denoise (keeps sharp edges crisp)
+  const YClean = new Float32Array(Y);
+  const sigma = (14 + Math.min(18, estNoise * 3.2)) * (isLowLight ? 1.25 : 0.9);
+  const inv2s2 = 1 / (2 * sigma * sigma);
+  for (let y = 1; y < h - 1; y++) {
+    const row = y * w;
+    for (let x = 1; x < w - 1; x++) {
+      const idx = row + x;
+      const yc = Y[idx];
+      let wSum = 1, vSum = yc;
+      const nb = [idx - 1, idx + 1, idx - w, idx + w, idx - w - 1, idx - w + 1, idx + w - 1, idx + w + 1];
+      for (let k = 0; k < 8; k++) {
+        const yn = Y[nb[k]];
+        const dv = yn - yc;
+        const wt = Math.exp(-(dv * dv) * inv2s2);
+        wSum += wt;
+        vSum += yn * wt;
+      }
+      const blend = yc < 72 ? 0.78 : yc < 135 ? 0.56 : 0.34;
+      YClean[idx] = yc + (vSum / wSum - yc) * blend;
+    }
+  }
+
+  // 3) Sobel edge-masked luminance-ONLY sharpening (never creates colored dots!)
+  const YFinal = new Float32Array(YClean);
+  const edgeThr = isLowLight ? 16 : 10;
+  const sharpGain = isLowLight ? 0.28 : 0.42;
+  for (let y = 1; y < h - 1; y++) {
+    const row = y * w;
+    for (let x = 1; x < w - 1; x++) {
+      const idx = row + x;
+      const c = YClean[idx];
+      const gx = YClean[idx + 1] - YClean[idx - 1];
+      const gy = YClean[idx + w] - YClean[idx - w];
+      const em = Math.abs(gx) + Math.abs(gy);
+      if (em > edgeThr) {
+        const avg = (YClean[idx - 1] + YClean[idx + 1] + YClean[idx - w] + YClean[idx + w]) * 0.25;
+        const mask = Math.min(1, (em - edgeThr) / 36);
+        YFinal[idx] = Math.max(0, Math.min(255, c + (c - avg) * sharpGain * mask));
       }
     }
   }
 
-  ctx.putImageData(imgData, 0, 0);
-}
+  // 4) Auto HDR percentiles + gentle auto white balance + shadow desaturation
+  let pLo = 0, pHi = 255, acc = 0;
+  for (let i = 0; i < 256; i++) {
+    acc += hist[i];
+    if (pLo === 0 && acc >= n * 0.01) pLo = i;
+    if (acc >= n * 0.99) { pHi = i; break; }
+  }
+  const lo = Math.min(28, pLo * 0.65);
+  const hi = Math.max(222, 255 - (255 - pHi) * 0.65);
+  const span = Math.max(125, hi - lo);
+  const gamma = isLowLight ? 0.86 : avgY > 170 ? 1.04 : 0.96;
 
-// Temporal 3-frame burst noise averaging fallback when hardware ImageCapture isn't used
-async function captureMultiFrameRaw(targetW, targetH, mirror) {
-  const count = state.denoiseOn ? 3 : 1;
-  const srcW = video.videoWidth;
-  const srcH = video.videoHeight;
-  const zoom = state.usingHwZoom ? 1 : Math.max(1, state.zoom);
-  const srcRatio = srcW / srcH;
-  const dstRatio = targetW / targetH;
-  let cropW = srcW;
-  let cropH = srcH;
-  if (srcRatio > dstRatio) cropW = srcH * dstRatio;
-  else cropH = srcW / dstRatio;
-  cropW /= zoom;
-  cropH /= zoom;
-  const sx = (srcW - cropW) / 2;
-  const sy = (srcH - cropH) / 2;
+  const avgR = sumR / samples, avgG = sumG / samples, avgB = sumB / samples;
+  const gray = (avgR + avgG + avgB) / 3;
+  const wbCr = (Math.max(0.92, Math.min(1.08, gray / Math.max(1, avgR))) - 1) * 36;
+  const wbCb = (Math.max(0.92, Math.min(1.08, gray / Math.max(1, avgB))) - 1) * 36;
 
-  const tmp = document.createElement('canvas');
-  tmp.width = targetW;
-  tmp.height = targetH;
-  const tctx = tmp.getContext('2d', { willReadFrequently: true });
+  for (let i = 0, p = 0; i < n; i++, p += 4) {
+    let yv = Math.max(0, Math.min(1, (YFinal[i] - lo) / span));
+    yv = Math.pow(yv, gamma) * 255;
+    // Lower color saturation in deep shadows so dark noise stays neutral black
+    const sat = yv < 26 ? 0.42 : yv < 64 ? 0.42 + ((yv - 26) / 38) * 0.62 : 1.05;
+    const cb = 128 + (Cb[i] - 128 + wbCb) * sat;
+    const cr = 128 + (Cr[i] - 128 + wbCr) * sat;
 
-  let accum = null;
-  for (let i = 0; i < count; i++) {
-    tctx.save();
-    tctx.clearRect(0, 0, targetW, targetH);
-    if (mirror) {
-      tctx.translate(targetW, 0);
-      tctx.scale(-1, 1);
-    }
-    tctx.drawImage(video, sx, sy, cropW, cropH, 0, 0, targetW, targetH);
-    tctx.restore();
-
-    if (count === 1) return tmp;
-    const d = tctx.getImageData(0, 0, targetW, targetH).data;
-    if (!accum) {
-      accum = new Uint16Array(d.length);
-    }
-    for (let j = 0; j < d.length; j++) accum[j] += d[j];
-    if (i < count - 1) await new Promise((r) => setTimeout(r, 38));
+    d[p] = Math.max(0, Math.min(255, yv + 1.402 * (cr - 128)));
+    d[p + 1] = Math.max(0, Math.min(255, yv - 0.344136 * (cb - 128) - 0.714136 * (cr - 128)));
+    d[p + 2] = Math.max(0, Math.min(255, yv + 1.772 * (cb - 128)));
   }
 
-  const outData = tctx.createImageData(targetW, targetH);
-  for (let j = 0; j < accum.length; j++) outData.data[j] = Math.round(accum[j] / count);
-  tctx.putImageData(outData, 0, 0);
-  return tmp;
+  ctx.putImageData(img, 0, 0);
 }
 
-// Try real hardware ISP shutter first (massively sharper & cleaner on Infinix Hot 50 5G!)
-async function tryHardwarePhoto() {
-  if (!state.hwPhotoOn || !state.imageCapture) return null;
+async function captureStackedFrames(w, h) {
+  const srcW = video.videoWidth || w;
+  const srcH = video.videoHeight || h;
+  const z = state.usingHwZoom ? 1 : state.zoom;
+  const cw = srcW / z;
+  const ch = srcH / z;
+  const sx = (srcW - cw) / 2;
+  const sy = (srcH - ch) / 2;
+  const mirror = state.facingMode === 'user';
+
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  const accum = new Uint32Array(w * h * 4);
+  const frames = 4;
+
+  for (let i = 0; i < frames; i++) {
+    ctx.save();
+    ctx.clearRect(0, 0, w, h);
+    if (mirror) { ctx.translate(w, 0); ctx.scale(-1, 1); }
+    ctx.drawImage(video, sx, sy, cw, ch, 0, 0, w, h);
+    ctx.restore();
+    const px = ctx.getImageData(0, 0, w, h).data;
+    for (let j = 0; j < px.length; j++) accum[j] += px[j];
+    if (i < frames - 1) await new Promise((r) => setTimeout(r, 32));
+  }
+
+  const out = ctx.createImageData(w, h);
+  for (let j = 0; j < accum.length; j++) out.data[j] = Math.round(accum[j] / frames);
+  ctx.putImageData(out, 0, 0);
+  return c;
+}
+
+async function tryIspPhoto() {
+  if (!state.imageCapture) return null;
   try {
-    let photoOpts = {};
+    const opts = {};
     if (state.imageCapture.getPhotoCapabilities) {
       const caps = await state.imageCapture.getPhotoCapabilities();
-      if (caps.imageWidth?.max) photoOpts.imageWidth = Math.min(caps.imageWidth.max, 4096);
-      if (caps.imageHeight?.max) photoOpts.imageHeight = Math.min(caps.imageHeight.max, 3072);
+      if (caps.imageWidth?.max) opts.imageWidth = Math.min(caps.imageWidth.max, 4096);
+      if (caps.imageHeight?.max) opts.imageHeight = Math.min(caps.imageHeight.max, 3072);
     }
-    const blob = await state.imageCapture.takePhoto(photoOpts);
+    const blob = await state.imageCapture.takePhoto(opts);
     const bmp = await createImageBitmap(blob);
-    const c = document.createElement('canvas');
-    // Cap working canvas to 2560px max edge for fast JS pixel enhancement without OOM
     const maxEdge = Math.max(bmp.width, bmp.height);
-    const scale = maxEdge > 2560 ? 2560 / maxEdge : 1;
+    const scale = maxEdge > 1920 ? 1920 / maxEdge : 1;
+    const c = document.createElement('canvas');
     c.width = Math.round(bmp.width * scale);
     c.height = Math.round(bmp.height * scale);
     const ctx = c.getContext('2d');
-    const mirror = state.facingMode === 'user';
-    if (mirror) {
-      ctx.translate(c.width, 0);
-      ctx.scale(-1, 1);
-    }
-    // Apply CSS digital zoom crop if hardware zoom wasn't used
-    const z = state.usingHwZoom ? 1 : Math.max(1, state.zoom);
+    if (state.facingMode === 'user') { ctx.translate(c.width, 0); ctx.scale(-1, 1); }
+    const z = state.usingHwZoom ? 1 : state.zoom;
     const cw = bmp.width / z;
     const ch = bmp.height / z;
     ctx.drawImage(bmp, (bmp.width - cw) / 2, (bmp.height - ch) / 2, cw, ch, 0, 0, c.width, c.height);
     bmp.close?.();
-    return { canvas: c, isp: true };
+    return c;
   } catch {
     return null;
   }
 }
 
-function upscaleIf4k(srcCanvas) {
-  if (!state.upscale4k) return srcCanvas;
-  const maxDim = Math.max(srcCanvas.width, srcCanvas.height);
-  if (maxDim >= 3600) return srcCanvas;
-  const targetMax = 3840;
-  const scale = targetMax / maxDim;
-  let cur = srcCanvas;
-  if (scale > 1.75) {
-    const mid = document.createElement('canvas');
-    mid.width = Math.round(srcCanvas.width * Math.sqrt(scale));
-    mid.height = Math.round(srcCanvas.height * Math.sqrt(scale));
-    const mctx = mid.getContext('2d');
-    mctx.imageSmoothingEnabled = true;
-    mctx.imageSmoothingQuality = 'high';
-    mctx.drawImage(cur, 0, 0, mid.width, mid.height);
-    cur = mid;
-  }
-  const out = document.createElement('canvas');
-  out.width = Math.round(srcCanvas.width * scale);
-  out.height = Math.round(srcCanvas.height * scale);
-  const octx = out.getContext('2d');
-  octx.imageSmoothingEnabled = true;
-  octx.imageSmoothingQuality = 'high';
-  octx.drawImage(cur, 0, 0, out.width, out.height);
-  return out;
+function toBlob(c, q = 0.95) {
+  return new Promise((r) => c.toBlob(r, 'image/jpeg', q));
 }
 
-function applyPortraitBokehCanvas(rawCanvas, dstCanvas) {
-  const w = rawCanvas.width;
-  const h = rawCanvas.height;
-  dstCanvas.width = w;
-  dstCanvas.height = h;
-  const dctx = dstCanvas.getContext('2d');
-  const blurPx = Math.max(2, (8.2 - state.aperture) * 3.8) * (w / 600);
-  const bCanvas = document.createElement('canvas');
-  bCanvas.width = Math.max(64, Math.round(w * 0.35));
-  bCanvas.height = Math.max(64, Math.round(h * 0.35));
-  const bctx = bCanvas.getContext('2d');
-  bctx.filter = `blur(${Math.max(1.5, blurPx * 0.35).toFixed(1)}px)`;
-  bctx.drawImage(rawCanvas, 0, 0, bCanvas.width, bCanvas.height);
-  dctx.drawImage(bCanvas, 0, 0, bCanvas.width, bCanvas.height, 0, 0, w, h);
-
-  const sharp = document.createElement('canvas');
-  sharp.width = w;
-  sharp.height = h;
-  const sctx = sharp.getContext('2d');
-  sctx.drawImage(rawCanvas, 0, 0);
-  sctx.globalCompositeOperation = 'destination-in';
-  const cx = state.focusX * w;
-  const cy = state.focusY * h;
-  const maxR = Math.hypot(w, h) * (0.28 + ((state.aperture - 1.4) / 6.6) * 0.2);
-  sctx.translate(cx, cy);
-  sctx.scale(0.84, 1.12);
-  const grad = sctx.createRadialGradient(0, 0, maxR * 0.3, 0, 0, maxR);
-  grad.addColorStop(0, 'rgba(0,0,0,1)');
-  grad.addColorStop(0.55, 'rgba(0,0,0,0.92)');
-  grad.addColorStop(0.82, 'rgba(0,0,0,0.28)');
-  grad.addColorStop(1, 'rgba(0,0,0,0)');
-  sctx.fillStyle = grad;
-  sctx.beginPath();
-  sctx.arc(0, 0, maxR, 0, Math.PI * 2);
-  sctx.fill();
-  dctx.drawImage(sharp, 0, 0);
-}
-
-function drawVignette(ctx, w, h, strength) {
-  if (strength <= 0.01) return;
-  const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.34, w / 2, h / 2, Math.hypot(w, h) * 0.58);
-  g.addColorStop(0, 'rgba(0,0,0,0)');
-  g.addColorStop(1, `rgba(0,0,0,${Math.min(0.6, strength).toFixed(2)})`);
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, w, h);
-}
-
-function canvasToBlob(c, type = 'image/jpeg', q = 0.96) {
-  return new Promise((resolve) => c.toBlob(resolve, type, q));
-}
-
-function formatBytes(b) {
+function fmtSize(b) {
   return b >= 1024 * 1024 ? `${(b / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`;
 }
 
-async function runCountdown(sec) {
-  if (sec <= 0) return;
-  state.countdownActive = true;
-  countdownOverlay.hidden = false;
-  for (let i = sec; i > 0; i--) {
-    countdownOverlay.textContent = String(i);
-    await new Promise((r) => setTimeout(r, 900));
-  }
-  countdownOverlay.hidden = true;
-  state.countdownActive = false;
-}
-
-async function capturePhoto({ skipTimer = false } = {}) {
-  if (!state.isLive) {
-    showToast('Pehle Camera Chalu Karein');
-    startCamera(state.qualityKey);
-    return;
-  }
-  if (state.countdownActive) return;
-  if (!skipTimer && state.timerSec > 0) await runCountdown(state.timerSec);
+async function takePhoto() {
+  if (!state.isLive) { startCamera(); return; }
 
   if (state.flashOn && state.facingMode === 'user') {
     screenFlash.classList.add('active');
-    await new Promise((r) => setTimeout(r, 120));
+    await new Promise((r) => setTimeout(r, 90));
   }
   captureFlash.classList.add('active');
-  setTimeout(() => {
-    captureFlash.classList.remove('active');
-    screenFlash.classList.remove('active');
-  }, 130);
+  setTimeout(() => { captureFlash.classList.remove('active'); screenFlash.classList.remove('active'); }, 100);
 
-  // Step 1: Prefer real hardware ISP takePhoto() — zero video blur, super clean!
-  let rawCanvas = null;
-  let usedIsp = false;
-  const hw = await tryHardwarePhoto();
-  if (hw) {
-    rawCanvas = hw.canvas;
-    usedIsp = true;
-  } else {
-    // Step 2: 3-frame noise reduction fallback from live video stream
+  aiPill.hidden = false;
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+  let raw = await tryIspPhoto();
+  if (!raw) {
     const vw = video.videoWidth || 1280;
     const vh = video.videoHeight || 720;
-    rawCanvas = await captureMultiFrameRaw(vw, vh, state.facingMode === 'user');
+    const scale = Math.max(vw, vh) > 1920 ? 1920 / Math.max(vw, vh) : 1;
+    raw = await captureStackedFrames(Math.round(vw * scale), Math.round(vh * scale));
   }
 
-  // Step 3: Portrait bokeh + Smart HDR + Edge-aware denoise/sharpen
-  const enhCanvas = document.createElement('canvas');
-  if (state.mode === 'portrait') {
-    applyPortraitBokehCanvas(rawCanvas, enhCanvas);
-  } else {
-    enhCanvas.width = rawCanvas.width;
-    enhCanvas.height = rawCanvas.height;
-    enhCanvas.getContext('2d').drawImage(rawCanvas, 0, 0);
-  }
+  const clean = document.createElement('canvas');
+  clean.width = raw.width;
+  clean.height = raw.height;
+  clean.getContext('2d').drawImage(raw, 0, 0);
+  cleanPhotoWithAI(clean);
 
-  enhancePhotoPixels(enhCanvas, state.styleKey);
-  drawVignette(enhCanvas.getContext('2d'), enhCanvas.width, enhCanvas.height, STYLES[state.styleKey].vignette);
+  const [afterBlob, beforeBlob] = await Promise.all([toBlob(clean, 0.95), toBlob(raw, 0.85)]);
+  aiPill.hidden = true;
 
-  // Step 4: Crisp 4K export upscale (if enabled)
-  const finalCanvas = upscaleIf4k(enhCanvas);
-  const [afterBlob, beforeBlob] = await Promise.all([
-    canvasToBlob(finalCanvas, 'image/jpeg', 0.96),
-    canvasToBlob(rawCanvas, 'image/jpeg', 0.85)
-  ]);
-
-  const item = {
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+  addCapture({
+    id: `${Date.now()}`,
     type: 'photo',
     blob: afterBlob,
     url: URL.createObjectURL(afterBlob),
     beforeUrl: URL.createObjectURL(beforeBlob),
-    width: finalCanvas.width,
-    height: finalCanvas.height,
+    width: clean.width,
+    height: clean.height,
     size: afterBlob.size,
-    style: STYLES[state.styleKey].label,
-    tag: usedIsp ? 'ISP Sharp' : state.denoiseOn ? 'NR Clean' : 'Native',
-    mode: state.mode === 'portrait' ? `Portrait f/${state.aperture.toFixed(1)}` : state.mode.toUpperCase(),
-    upscaled: finalCanvas.width !== rawCanvas.width,
-    ext: 'jpg',
-    createdAt: Date.now()
-  };
-
-  addCapture(item);
-  showToast(`Saved ${item.width}×${item.height} (${item.tag}) • ${formatBytes(item.size)}`);
+    ext: 'jpg'
+  });
+  showToast(`Saved • ${clean.width}×${clean.height} • ${fmtSize(afterBlob.size)}`);
 }
 
 // ================================================================
-//  DIRECT HARDWARE VIDEO RECORDING (Fixes audio-only / lag bug!)
+//  SMOOTH DIRECT HARDWARE VIDEO RECORDING (H.264 priority)
 // ================================================================
-function pickReliableVideoMime() {
-  // Ordered for rock-solid Android Chrome + MediaTek hardware encoder playback
+function pickMime() {
   const list = [
-    { mime: 'video/webm;codecs=vp8,opus', ext: 'webm' },
-    { mime: 'video/webm;codecs=h264,opus', ext: 'webm' },
-    { mime: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', ext: 'mp4' },
-    { mime: 'video/webm;codecs=vp9,opus', ext: 'webm' },
-    { mime: 'video/webm', ext: 'webm' },
-    { mime: 'video/mp4', ext: 'mp4' }
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/webm;codecs=h264,opus',
+    'video/mp4',
+    'video/webm;codecs=vp8,opus',
+    'video/webm'
   ];
-  for (const c of list) {
-    if (window.MediaRecorder && MediaRecorder.isTypeSupported(c.mime)) return c;
+  for (const m of list) {
+    if (window.MediaRecorder && MediaRecorder.isTypeSupported(m)) return m;
   }
-  return { mime: '', ext: 'webm' };
+  return '';
 }
 
-async function setupMicStream() {
-  if (!state.micOn) return null;
-  try {
-    const audioStream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
-    });
-    state.audioStream = audioStream;
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (AC) {
-      const ctx = new AC();
-      const src = ctx.createMediaStreamSource(audioStream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 128;
-      src.connect(analyser);
-      state.audioCtx = ctx;
-      state.audioAnalyser = analyser;
-      const buf = new Uint8Array(analyser.frequencyBinCount);
-      const meterTick = () => {
-        if (!state.audioAnalyser) return;
-        analyser.getByteFrequencyData(buf);
-        let sum = 0;
-        for (let i = 0; i < buf.length; i++) sum += buf[i];
-        audioMeterFill.style.width = `${Math.max(10, Math.min(100, Math.round((sum / buf.length / 160) * 100)))}%`;
-        state.audioRafId = requestAnimationFrame(meterTick);
-      };
-      meterTick();
-    }
-    return audioStream;
-  } catch {
-    showToast('Mic unavailable — video bina audio ke record ho raha hai');
-    return null;
-  }
-}
-
-async function toggleVideoRecording() {
+async function toggleRecording() {
   if (state.isRecording) {
     stopRecording();
     return;
   }
   if (!state.isLive || !state.videoTrack || state.videoTrack.readyState !== 'live') {
-    showToast('Pehle Camera Chalu Karein');
-    startCamera(state.qualityKey);
-    return;
-  }
-  if (!window.MediaRecorder) {
-    showToast('Is browser me video recording supported nahi hai');
+    startCamera();
     return;
   }
 
-  // CRITICAL FIX: Record the REAL hardware camera videoTrack directly!
-  // Zero canvas proxy = ZERO black video, ZERO audio-only bug, smooth 60fps!
   const tracks = [state.videoTrack];
-  const audioStream = await setupMicStream();
-  if (audioStream) {
-    audioStream.getAudioTracks().forEach((t) => tracks.push(t));
-  }
-  const directStream = new MediaStream(tracks);
-  const preset = QUALITY_PRESETS[state.qualityKey] || QUALITY_PRESETS['1080p60'];
-  const chosen = pickReliableVideoMime();
-
-  let recorder = null;
   try {
-    const opts = { videoBitsPerSecond: preset.bitrate };
-    if (chosen.mime) opts.mimeType = chosen.mime;
-    recorder = new MediaRecorder(directStream, opts);
+    const aStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    });
+    state.audioStream = aStream;
+    aStream.getAudioTracks().forEach((t) => tracks.push(t));
+  } catch { /* silent video ok */ }
+
+  const stream = new MediaStream(tracks);
+  const preset = PRESETS[state.qualityKey] || PRESETS['1080p30'];
+  const mime = pickMime();
+
+  let rec;
+  try {
+    rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: preset.bitrate } : { videoBitsPerSecond: preset.bitrate });
   } catch {
-    try {
-      recorder = new MediaRecorder(directStream);
-    } catch (err) {
-      showToast('Video recorder start nahi hua — quality 1080p30 try karein');
-      stopAudioStream();
+    try { rec = new MediaRecorder(stream); } catch {
+      showToast('720p mode try karein');
       return;
     }
   }
 
   state.recChunks = [];
-  state.recorder = recorder;
+  state.recorder = rec;
   state.isRecording = true;
-  state.isPaused = false;
   state.recStartMs = Date.now();
-  state.recPausedMs = 0;
 
-  recorder.ondataavailable = (e) => {
-    if (e.data && e.data.size > 0) state.recChunks.push(e.data);
-  };
-
-  recorder.onerror = () => {
-    showToast('Recording error — 1080p30 mode try karein');
-    stopRecording();
-  };
-
-  recorder.onstop = () => {
-    const mime = recorder.mimeType || chosen.mime || 'video/webm';
-    const ext = mime.includes('mp4') ? 'mp4' : 'webm';
-    const blob = new Blob(state.recChunks, { type: mime });
-    const durationSec = Math.max(1, Math.round((Date.now() - state.recStartMs) / 1000));
-    const item = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+  rec.ondataavailable = (e) => { if (e.data && e.data.size > 0) state.recChunks.push(e.data); };
+  rec.onerror = () => { showToast('Video error — 720p try karein'); stopRecording(); };
+  rec.onstop = () => {
+    const type = rec.mimeType || mime || 'video/webm';
+    const ext = type.includes('mp4') ? 'mp4' : 'webm';
+    const blob = new Blob(state.recChunks, { type });
+    const sec = Math.max(1, Math.round((Date.now() - state.recStartMs) / 1000));
+    if (state.audioStream) { state.audioStream.getTracks().forEach((t) => t.stop()); state.audioStream = null; }
+    if (blob.size < 1024) { showToast('Video save nahi hua — 720p try karein'); return; }
+    addCapture({
+      id: `${Date.now()}`,
       type: 'video',
       blob,
       url: URL.createObjectURL(blob),
       width: state.activeWidth,
       height: state.activeHeight,
-      fps: state.activeFps,
+      durationSec: sec,
       size: blob.size,
-      durationSec,
-      mode: state.mode === 'cinematic' ? 'CINEMATIC' : 'VIDEO',
-      style: 'Native HD',
-      tag: `${formatResTag(state.activeWidth, state.activeHeight)} ${state.activeFps}fps`,
-      ext,
-      createdAt: Date.now()
-    };
-    addCapture(item);
-    showToast(`Video saved (${durationSec}s • ${item.tag}) • ${formatBytes(blob.size)}`);
-    stopAudioStream();
+      ext
+    });
+    showToast(`Video saved • ${sec}s • ${fmtSize(blob.size)}`);
   };
 
-  recorder.start(500);
+  rec.start(1000);
   app.classList.add('is-recording');
   recIndicator.hidden = false;
-  recResTag.textContent = `${formatResTag(state.activeWidth, state.activeHeight)}•${state.activeFps}`;
-  btnPauseRec.hidden = false;
-  btnSnapWhileRec.hidden = false;
-  updateShutterAria();
-
+  btnShutter.setAttribute('aria-label', 'Stop video');
   state.recTimerId = setInterval(() => {
-    if (state.isPaused) return;
-    const sec = Math.floor((Date.now() - state.recStartMs) / 1000);
-    recTime.textContent = `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
-  }, 250);
+    const s = Math.floor((Date.now() - state.recStartMs) / 1000);
+    recTime.textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  }, 500);
 }
 
 function stopRecording() {
   if (!state.recorder || !state.isRecording) return;
   clearInterval(state.recTimerId);
   state.isRecording = false;
-  state.isPaused = false;
   app.classList.remove('is-recording');
   recIndicator.hidden = true;
-  btnPauseRec.hidden = true;
-  btnSnapWhileRec.hidden = true;
   recTime.textContent = '00:00';
-  updateShutterAria();
+  btnShutter.setAttribute('aria-label', state.mode === 'video' ? 'Start video' : 'Take photo');
   try { state.recorder.stop(); } catch { /* ignore */ }
 }
 
 // ================================================================
-//  GALLERY & BEFORE/AFTER COMPARE
+//  GALLERY
 // ================================================================
 function addCapture(item) {
   state.captures.unshift(item);
   state.activeCaptureId = item.id;
-  updateGalleryThumbnail();
+  updateGalleryThumb();
 }
 
-function updateGalleryThumbnail() {
-  const count = state.captures.length;
-  galleryCount.textContent = String(count);
-  galleryCount.hidden = count === 0;
-  $('galleryDialogCount').textContent = String(count);
-  $('btnClearGallery').hidden = count === 0;
-
-  if (count === 0) {
-    galleryThumbImg.hidden = true;
-    galleryEmptyIcon.style.display = 'block';
-    return;
-  }
-  const latest = state.captures[0];
-  if (latest.type === 'photo') {
-    galleryThumbImg.src = latest.url;
+function updateGalleryThumb() {
+  const n = state.captures.length;
+  galleryCount.textContent = String(n);
+  galleryCount.hidden = n === 0;
+  $('galleryDialogCount').textContent = String(n);
+  if (n > 0 && state.captures[0].type === 'photo') {
+    galleryThumbImg.src = state.captures[0].url;
     galleryThumbImg.hidden = false;
     galleryEmptyIcon.style.display = 'none';
   } else {
@@ -901,438 +582,195 @@ function updateGalleryThumbnail() {
   }
 }
 
-function renderGalleryDialog() {
-  const emptyEl = $('galleryEmptyState');
-  const viewerEl = $('galleryViewer');
-  const stripEl = $('viewerStrip');
-  const metaEl = $('viewerMeta');
-  const compareWrap = $('compareWrap');
-  const videoEl = $('videoPlayback');
-
-  updateGalleryThumbnail();
+function renderGallery() {
+  updateGalleryThumb();
+  const empty = $('galleryEmptyState');
+  const viewer = $('galleryViewer');
+  const vid = $('videoPlayback');
+  const cmp = $('compareWrap');
   if (state.captures.length === 0) {
-    emptyEl.hidden = false;
-    viewerEl.hidden = true;
-    videoEl.pause();
+    empty.hidden = false;
+    viewer.hidden = true;
+    vid.pause();
     return;
   }
-
-  emptyEl.hidden = true;
-  viewerEl.hidden = false;
+  empty.hidden = true;
+  viewer.hidden = false;
   const active = state.captures.find((c) => c.id === state.activeCaptureId) || state.captures[0];
   state.activeCaptureId = active.id;
 
   if (active.type === 'photo') {
-    videoEl.pause();
-    videoEl.hidden = true;
-    compareWrap.hidden = false;
+    vid.pause();
+    vid.hidden = true;
+    cmp.hidden = false;
     $('imgAfter').src = active.url;
     $('imgBefore').src = active.beforeUrl || active.url;
     $('compareSlider').value = '0';
     $('compareBefore').style.clipPath = 'inset(0 100% 0 0)';
     $('compareDivider').style.left = '0%';
-    compareWrap.classList.remove('is-comparing');
+    cmp.classList.remove('is-comparing');
+    $('viewerMeta').textContent = `Photo • ${active.width}×${active.height} • ${fmtSize(active.size)} • AI Color-Grain Clean`;
   } else {
-    compareWrap.hidden = true;
-    videoEl.hidden = false;
-    videoEl.src = active.url;
-    videoEl.load();
+    cmp.hidden = true;
+    vid.hidden = false;
+    vid.src = active.url;
+    vid.load();
+    $('viewerMeta').textContent = `Video • ${active.width}×${active.height} • ${active.durationSec}s • ${fmtSize(active.size)}`;
   }
 
-  metaEl.innerHTML = '';
-  const pills = [active.mode, active.tag, `${active.width}×${active.height}`, formatBytes(active.size)];
-  if (active.type === 'photo') pills.push(active.style);
-  if (active.type === 'video') pills.push(`${active.durationSec}s`);
-  pills.forEach((t) => {
-    const sp = document.createElement('span');
-    sp.className = 'meta-pill';
-    sp.textContent = t;
-    metaEl.appendChild(sp);
-  });
-
-  stripEl.innerHTML = '';
-  state.captures.forEach((item) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = `strip-thumb${item.id === active.id ? ' active' : ''}`;
-    if (item.type === 'photo') {
+  const strip = $('viewerStrip');
+  strip.innerHTML = '';
+  state.captures.forEach((c) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `strip-thumb${c.id === active.id ? ' active' : ''}`;
+    if (c.type === 'photo') {
       const im = document.createElement('img');
-      im.src = item.url;
+      im.src = c.url;
       im.alt = '';
-      btn.appendChild(im);
+      b.appendChild(im);
     } else {
-      const vid = document.createElement('video');
-      vid.src = item.url;
-      vid.muted = true;
-      btn.appendChild(vid);
-      const tg = document.createElement('span');
-      tg.className = 'strip-video-tag';
-      tg.textContent = 'VID';
-      btn.appendChild(tg);
+      const v = document.createElement('video');
+      v.src = c.url;
+      v.muted = true;
+      b.appendChild(v);
+      const t = document.createElement('span');
+      t.className = 'strip-tag';
+      t.textContent = 'VID';
+      b.appendChild(t);
     }
-    btn.addEventListener('click', () => {
-      state.activeCaptureId = item.id;
-      renderGalleryDialog();
-    });
-    stripEl.appendChild(btn);
+    b.addEventListener('click', () => { state.activeCaptureId = c.id; renderGallery(); });
+    strip.appendChild(b);
   });
 }
 
-// ================================================================
-//  SMOOTH MODE SWITCHING (Feels genuinely like Photo ↔ Video!)
-// ================================================================
-async function setMode(nextMode) {
+// Mode Switch (ONLY Photo & Video)
+function setMode(m) {
   if (state.isRecording) stopRecording();
-  const prevIsVideo = state.mode === 'video' || state.mode === 'cinematic';
-  const nextIsVideo = nextMode === 'video' || nextMode === 'cinematic';
-  state.mode = nextMode;
-  app.dataset.mode = nextMode;
-
-  // Real frosted morph transition + splash label
-  viewfinderFrame.classList.add('mode-switching');
-  modeSplash.textContent = nextMode.toUpperCase();
-  modeSplash.hidden = false;
-  clearTimeout(state.modeSplashTimer);
-  state.modeSplashTimer = setTimeout(() => {
-    viewfinderFrame.classList.remove('mode-switching');
-    modeSplash.hidden = true;
-  }, 420);
-
-  // Highlight active mode button
-  modeTrack.querySelectorAll('.mode-btn').forEach((b) => {
-    const active = b.dataset.mode === nextMode;
-    b.classList.toggle('active', active);
-    if (active) b.setAttribute('aria-current', 'true');
-    else b.removeAttribute('aria-current');
+  state.mode = m;
+  app.dataset.mode = m;
+  viewfinder.classList.add('switching');
+  setTimeout(() => viewfinder.classList.remove('switching'), 160);
+  document.querySelectorAll('.mode-btn').forEach((b) => {
+    const a = b.dataset.mode === m;
+    b.classList.toggle('active', a);
+    if (a) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current');
   });
-
-  // Switch Photo vs Video quick-option strips!
-  photoQuickStrip.hidden = nextIsVideo;
-  videoQuickStrip.hidden = !nextIsVideo;
-  apertureChip.hidden = nextMode !== 'portrait';
-  if (nextMode === 'pro') {
-    stylesDrawer.hidden = false;
-    btnStylesToggle.setAttribute('aria-expanded', 'true');
-  }
-
-  syncLiveGpuStyles();
-  updateShutterAria();
-  updateStatusUi();
-
-  // Re-tune sensor profile when crossing Photo ↔ Video boundary
-  if (state.isLive && prevIsVideo !== nextIsVideo) {
-    await startCamera(state.qualityKey);
-  }
+  btnShutter.setAttribute('aria-label', m === 'video' ? 'Start video' : 'Take photo');
 }
 
-function updateShutterAria() {
-  btnShutter.setAttribute(
-    'aria-label',
-    state.isRecording ? 'Stop video recording' : state.mode === 'video' || state.mode === 'cinematic' ? 'Start video recording' : 'Take photo'
-  );
-}
+// Events
+$('btnStartCamera').addEventListener('click', () => startCamera());
+document.querySelectorAll('.mode-btn').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
+btnShutter.addEventListener('click', () => (state.mode === 'video' ? toggleRecording() : takePhoto()));
 
-function setStyle(key) {
-  if (!STYLES[key]) return;
-  state.styleKey = key;
-  activeStyleName.textContent = STYLES[key].label;
-  stylesTrack.querySelectorAll('.style-chip').forEach((chip) => {
-    const a = chip.dataset.style === key;
-    chip.classList.toggle('active', a);
-    chip.setAttribute('aria-pressed', String(a));
-  });
-  syncLiveGpuStyles();
-}
+btnFlipCamera.addEventListener('click', async () => {
+  viewfinder.classList.add('switching');
+  state.facingMode = state.facingMode === 'environment' ? 'user' : 'environment';
+  if (state.isLive) await startCamera();
+  setTimeout(() => viewfinder.classList.remove('switching'), 160);
+});
 
-async function applyZoom(val) {
-  const z = Math.max(1, Math.min(5, Number(val)));
-  state.zoom = z;
-  if (state.videoTrack && state.capabilities?.zoom) {
-    try {
-      const cap = state.capabilities.zoom;
-      const clamped = Math.max(cap.min, Math.min(cap.max, z));
-      await state.videoTrack.applyConstraints({ advanced: [{ zoom: clamped }] });
-      state.usingHwZoom = true;
-    } catch {
-      state.usingHwZoom = false;
-    }
-  }
-  document.querySelectorAll('.zoom-btn').forEach((btn) => {
-    const bz = Number(btn.dataset.zoom);
-    const active = Math.abs(bz - z) < 0.25;
-    btn.classList.toggle('active', active);
-    btn.setAttribute('aria-pressed', String(active));
-    btn.textContent = active ? `${bz}×` : String(bz);
-  });
-  syncLiveGpuStyles();
-}
-
-async function applyExposure(val) {
-  state.ev = Number(val);
-  evVal.textContent = state.ev > 0 ? `+${state.ev.toFixed(1)}` : state.ev.toFixed(1);
-  evSlider.value = String(state.ev);
-  quickEvSlider.value = String(state.ev);
-  syncRangeSlider(evSlider);
-  syncRangeSlider(quickEvSlider);
-  if (state.videoTrack && state.capabilities?.exposureCompensation) {
-    try {
-      const cap = state.capabilities.exposureCompensation;
-      await state.videoTrack.applyConstraints({
-        advanced: [{ exposureCompensation: Math.max(cap.min, Math.min(cap.max, state.ev)) }]
-      });
-    } catch { /* CSS fallback applies immediately */ }
-  }
-  syncLiveGpuStyles();
-}
-
-async function toggleFlash() {
+btnFlash.addEventListener('click', async () => {
   state.flashOn = !state.flashOn;
   btnFlash.setAttribute('aria-pressed', String(state.flashOn));
   if (state.videoTrack && state.capabilities?.torch && state.facingMode === 'environment') {
+    try { await state.videoTrack.applyConstraints({ advanced: [{ torch: state.flashOn }] }); } catch { /* ignore */ }
+  }
+});
+
+btnZoom.addEventListener('click', async () => {
+  const next = state.zoom >= 2 ? 1 : 2;
+  state.zoom = next;
+  if (state.videoTrack && state.capabilities?.zoom) {
     try {
-      await state.videoTrack.applyConstraints({ advanced: [{ torch: state.flashOn }] });
-      showToast(state.flashOn ? 'Torch ON' : 'Torch OFF');
-      return;
-    } catch { /* ignore */ }
+      const c = state.capabilities.zoom;
+      await state.videoTrack.applyConstraints({ advanced: [{ zoom: Math.max(c.min, Math.min(c.max, next)) }] });
+      state.usingHwZoom = true;
+    } catch { state.usingHwZoom = false; }
   }
-  showToast(state.flashOn ? 'Screen Flash ON' : 'Flash OFF');
-}
-
-// ================================================================
-//  EVENT LISTENERS
-// ================================================================
-$('btnStartCamera').addEventListener('click', () => startCamera(state.qualityKey));
-
-btnFlipCamera.addEventListener('click', async () => {
-  viewfinderFrame.classList.add('flipping');
-  state.facingMode = state.facingMode === 'environment' ? 'user' : 'environment';
-  if (state.isLive) await startCamera(state.qualityKey);
-  setTimeout(() => viewfinderFrame.classList.remove('flipping'), 260);
+  syncZoomCss();
 });
 
-btnFlash.addEventListener('click', toggleFlash);
-
-btnTimer.addEventListener('click', () => {
-  const cycle = [0, 3, 10];
-  state.timerSec = cycle[(cycle.indexOf(state.timerSec) + 1) % cycle.length];
-  btnTimer.setAttribute('aria-pressed', String(state.timerSec > 0));
-  timerBadge.hidden = state.timerSec === 0;
-  timerBadge.textContent = `${state.timerSec}s`;
-  showToast(state.timerSec === 0 ? 'Timer OFF' : `Timer: ${state.timerSec}s`);
+viewfinder.addEventListener('pointerdown', (e) => {
+  if (e.target.closest('button, .permission-overlay')) return;
+  const r = viewfinder.getBoundingClientRect();
+  focusBox.style.left = `${e.clientX - r.left}px`;
+  focusBox.style.top = `${e.clientY - r.top}px`;
+  focusBox.hidden = false;
+  clearTimeout(state.focusTimer);
+  state.focusTimer = setTimeout(() => { focusBox.hidden = true; }, 1600);
 });
 
-btnGrid.addEventListener('click', () => {
-  state.gridOn = !state.gridOn;
-  btnGrid.setAttribute('aria-pressed', String(state.gridOn));
-  gridOverlay.hidden = !state.gridOn;
-});
-
-btnHdr.addEventListener('click', () => {
-  state.hdrOn = !state.hdrOn;
-  chkSmartHdr.checked = state.hdrOn;
-  btnHdr.setAttribute('aria-pressed', String(state.hdrOn));
-  showToast(state.hdrOn ? 'Smart HDR ON' : 'Smart HDR OFF');
-});
-
-btnDenoise.addEventListener('click', () => {
-  state.denoiseOn = !state.denoiseOn;
-  chkDenoise.checked = state.denoiseOn;
-  btnDenoise.setAttribute('aria-pressed', String(state.denoiseOn));
-  updateStatusUi();
-  showToast(state.denoiseOn ? 'Noise Reduction ON (Clean sharp photos)' : 'Noise Reduction OFF');
-});
-
-btnUpscale4k.addEventListener('click', () => {
-  state.upscale4k = !state.upscale4k;
-  chkUpscale4k.checked = state.upscale4k;
-  btnUpscale4k.setAttribute('aria-pressed', String(state.upscale4k));
-  updateStatusUi();
-  showToast(state.upscale4k ? '4K Photo Export ON (3840px)' : 'Native Photo Size');
-});
-
-btnMicToggle.addEventListener('click', () => {
-  state.micOn = !state.micOn;
-  btnMicToggle.setAttribute('aria-pressed', String(state.micOn));
-  btnMicToggle.textContent = state.micOn ? 'Mic ON' : 'Mic OFF';
-});
-
-const toggleStyles = () => {
-  const open = stylesDrawer.hidden;
-  stylesDrawer.hidden = !open;
-  btnStylesToggle.setAttribute('aria-expanded', String(open));
-  btnVidStyles.setAttribute('aria-expanded', String(open));
-};
-btnStylesToggle.addEventListener('click', toggleStyles);
-btnVidStyles.addEventListener('click', toggleStyles);
-btnVidResQuick.addEventListener('click', () => qualityDialog.showModal());
-
-stylesTrack.addEventListener('click', (e) => {
-  const chip = e.target.closest('.style-chip');
-  if (chip) setStyle(chip.dataset.style);
-});
-
-modeTrack.addEventListener('click', (e) => {
-  const btn = e.target.closest('.mode-btn');
-  if (btn) setMode(btn.dataset.mode);
-});
-
-document.querySelectorAll('.zoom-btn').forEach((btn) => {
-  btn.addEventListener('click', () => applyZoom(btn.dataset.zoom));
-});
-
-btnShutter.addEventListener('click', () => {
-  if (state.mode === 'video' || state.mode === 'cinematic') toggleVideoRecording();
-  else capturePhoto();
-});
-
-btnPauseRec.addEventListener('click', () => {
-  if (!state.recorder || !state.isRecording) return;
-  if (state.isPaused) {
-    state.recorder.resume();
-    state.isPaused = false;
-    state.recStartMs += Date.now() - state.recPausedMs;
-    showToast('Recording resumed');
-  } else {
-    state.recorder.pause();
-    state.isPaused = true;
-    state.recPausedMs = Date.now();
-    showToast('Recording paused');
-  }
-});
-
-btnSnapWhileRec.addEventListener('click', () => capturePhoto({ skipTimer: true }));
-btnOpenGallery.addEventListener('click', () => { renderGalleryDialog(); galleryDialog.showModal(); });
-btnQuality.addEventListener('click', () => qualityDialog.showModal());
-btnInfo.addEventListener('click', () => { updateHardwareReport(); infoDialog.showModal(); });
-
-document.querySelectorAll('[data-close-dialog]').forEach((btn) => {
-  btn.addEventListener('click', () => { const d = $(btn.dataset.closeDialog); if (d?.open) d.close(); });
-});
-
-document.querySelectorAll('.quality-option').forEach((opt) => {
-  opt.addEventListener('click', async () => {
-    const key = opt.dataset.quality;
-    state.qualityKey = key;
-    document.querySelectorAll('.quality-option').forEach((o) => o.classList.toggle('active', o.dataset.quality === key));
-    updateStatusUi();
-    if (state.isLive) await startCamera(key);
-  });
-});
-
-chkHwPhoto.addEventListener('change', (e) => { state.hwPhotoOn = e.target.checked; updateStatusUi(); });
-chkUpscale4k.addEventListener('change', (e) => { state.upscale4k = e.target.checked; btnUpscale4k.setAttribute('aria-pressed', String(state.upscale4k)); updateStatusUi(); });
-chkDenoise.addEventListener('change', (e) => { state.denoiseOn = e.target.checked; btnDenoise.setAttribute('aria-pressed', String(state.denoiseOn)); updateStatusUi(); });
-chkSmartHdr.addEventListener('change', (e) => { state.hdrOn = e.target.checked; btnHdr.setAttribute('aria-pressed', String(state.hdrOn)); });
-chkLevel.addEventListener('change', (e) => { state.levelOn = e.target.checked; if (!state.levelOn) horizonLevel.hidden = true; });
-$('btnRetryCamera').addEventListener('click', () => { qualityDialog.close(); startCamera(state.qualityKey); });
-
-// Gallery actions
-$('compareSlider').addEventListener('input', (e) => {
-  const val = Number(e.target.value);
-  $('compareBefore').style.clipPath = `inset(0 ${100 - val}% 0 0)`;
-  $('compareDivider').style.left = `${val}%`;
-  $('compareWrap').classList.toggle('is-comparing', val > 1 && val < 99);
-});
-
-$('btnDownloadItem').addEventListener('click', () => {
-  const active = state.captures.find((c) => c.id === state.activeCaptureId);
-  if (!active) return;
-  const a = document.createElement('a');
-  a.href = active.url;
-  a.download = `Lumina_${active.type}_${new Date(active.createdAt).toISOString().replace(/[:.]/g, '-')}.${active.ext}`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  showToast('Phone Gallery me save ho gaya!');
-});
-
-$('btnShareItem').addEventListener('click', async () => {
-  const active = state.captures.find((c) => c.id === state.activeCaptureId);
-  if (!active) return;
-  const file = new File([active.blob], `lumina_${active.type}.${active.ext}`, { type: active.blob.type });
-  if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: 'Lumina Pro Cam' }); } catch { /* ignore */ }
-  } else {
-    showToast('Direct Share unavailable — Save to Phone dabayein');
-  }
-});
-
-$('btnDeleteItem').addEventListener('click', () => {
-  const idx = state.captures.findIndex((c) => c.id === state.activeCaptureId);
-  if (idx === -1) return;
-  const [rem] = state.captures.splice(idx, 1);
-  URL.revokeObjectURL(rem.url);
-  if (rem.beforeUrl) URL.revokeObjectURL(rem.beforeUrl);
-  state.activeCaptureId = state.captures[0]?.id || null;
-  renderGalleryDialog();
-});
-
-$('btnClearGallery').addEventListener('click', () => {
-  state.captures.forEach((c) => { URL.revokeObjectURL(c.url); if (c.beforeUrl) URL.revokeObjectURL(c.beforeUrl); });
-  state.captures = [];
-  state.activeCaptureId = null;
-  renderGalleryDialog();
-});
-
-// Tap-to-focus & Pinch-to-Zoom
-viewfinderFrame.addEventListener('pointerdown', (e) => {
-  if (e.target.closest('button, input, .permission-overlay, .floating-chip, .zoom-bar')) return;
-  const r = viewfinderFrame.getBoundingClientRect();
-  state.focusX = Math.max(0.08, Math.min(0.92, (e.clientX - r.left) / r.width));
-  state.focusY = Math.max(0.08, Math.min(0.92, (e.clientY - r.top) / r.height));
-  focusReticle.style.left = `${state.focusX * 100}%`;
-  focusReticle.style.top = `${state.focusY * 100}%`;
-  focusReticle.hidden = false;
-  syncLiveGpuStyles();
-  clearTimeout(state.focusHideTimer);
-  state.focusHideTimer = setTimeout(() => { focusReticle.hidden = true; }, 2800);
-});
-
-viewfinderFrame.addEventListener('touchstart', (e) => {
+viewfinder.addEventListener('touchstart', (e) => {
   if (e.touches.length === 2) {
     state.pinchStartDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
     state.pinchStartZoom = state.zoom;
   }
 }, { passive: true });
 
-viewfinderFrame.addEventListener('touchmove', (e) => {
+viewfinder.addEventListener('touchmove', (e) => {
   if (e.touches.length === 2 && state.pinchStartDist) {
-    const dist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
-    applyZoom(state.pinchStartZoom * (dist / state.pinchStartDist));
+    const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+    state.zoom = Math.max(1, Math.min(4, +(state.pinchStartZoom * (d / state.pinchStartDist)).toFixed(1)));
+    syncZoomCss();
   }
 }, { passive: true });
 
-viewfinderFrame.addEventListener('touchend', () => { state.pinchStartDist = null; }, { passive: true });
+viewfinder.addEventListener('touchend', () => { state.pinchStartDist = null; }, { passive: true });
 
-// Sliders
-sharpSlider.addEventListener('input', (e) => { state.sharpness = Number(e.target.value); sharpVal.textContent = String(state.sharpness); syncRangeSlider(sharpSlider); });
-denoiseSlider.addEventListener('input', (e) => { state.denoise = Number(e.target.value); denoiseVal.textContent = String(state.denoise); syncRangeSlider(denoiseSlider); });
-evSlider.addEventListener('input', (e) => applyExposure(e.target.value));
-quickEvSlider.addEventListener('input', (e) => applyExposure(e.target.value));
-apertureSlider.addEventListener('input', (e) => { state.aperture = Number(e.target.value); apertureVal.textContent = state.aperture.toFixed(1); syncRangeSlider(apertureSlider); syncLiveGpuStyles(); });
+btnQuality.addEventListener('click', () => qualityDialog.showModal());
+btnOpenGallery.addEventListener('click', () => { renderGallery(); galleryDialog.showModal(); });
+document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => $(b.dataset.close)?.close()));
 
-// Horizon Level
-window.addEventListener('deviceorientation', (e) => {
-  if (!state.levelOn || typeof e.gamma !== 'number') return;
-  horizonLevel.hidden = false;
-  const tilt = Math.max(-25, Math.min(25, e.gamma));
-  levelBar.style.transform = `rotate(${(-tilt).toFixed(1)}deg)`;
-  horizonLevel.classList.toggle('is-level', Math.abs(tilt) <= 1.5);
+document.querySelectorAll('.quality-opt').forEach((opt) => {
+  opt.addEventListener('click', async () => {
+    state.qualityKey = opt.dataset.quality;
+    document.querySelectorAll('.quality-opt').forEach((o) => o.classList.toggle('active', o.dataset.quality === state.qualityKey));
+    updateStatus();
+    qualityDialog.close();
+    if (state.isLive) await startCamera(state.qualityKey);
+  });
 });
 
-// Init
-[sharpSlider, denoiseSlider, evSlider, apertureSlider, quickEvSlider].forEach(syncRangeSlider);
-syncLiveGpuStyles();
-updateStatusUi();
+$('compareSlider').addEventListener('input', (e) => {
+  const v = Number(e.target.value);
+  $('compareBefore').style.clipPath = `inset(0 ${100 - v}% 0 0)`;
+  $('compareDivider').style.left = `${v}%`;
+  $('compareWrap').classList.toggle('is-comparing', v > 1 && v < 99);
+});
 
-// Auto-connect live camera immediately on load
-if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-  startCamera(state.qualityKey).catch(() => {});
-}
+$('btnDownloadItem').addEventListener('click', () => {
+  const a = state.captures.find((c) => c.id === state.activeCaptureId);
+  if (!a) return;
+  const link = document.createElement('a');
+  link.href = a.url;
+  link.download = `Lumina_${a.type}_${Date.now()}.${a.ext}`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  showToast('Phone Gallery me save ho gaya!');
+});
 
-// Register service worker
-if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
-  });
-}
+$('btnShareItem').addEventListener('click', async () => {
+  const a = state.captures.find((c) => c.id === state.activeCaptureId);
+  if (!a) return;
+  const f = new File([a.blob], `lumina_${a.type}.${a.ext}`, { type: a.blob.type });
+  if (navigator.canShare && navigator.canShare({ files: [f] })) {
+    try { await navigator.share({ files: [f] }); } catch { /* ignore */ }
+  } else showToast('Save button dabayein');
+});
+
+$('btnDeleteItem').addEventListener('click', () => {
+  const i = state.captures.findIndex((c) => c.id === state.activeCaptureId);
+  if (i === -1) return;
+  const [rem] = state.captures.splice(i, 1);
+  URL.revokeObjectURL(rem.url);
+  if (rem.beforeUrl) URL.revokeObjectURL(rem.beforeUrl);
+  state.activeCaptureId = state.captures[0]?.id || null;
+  renderGallery();
+});
+
+updateStatus();
+if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) startCamera().catch(() => {});
+if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
